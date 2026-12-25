@@ -8,6 +8,8 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -20,6 +22,7 @@ import com.himalayandash.app.dash.DashWifiConnector
 import com.himalayandash.app.ui.MainActivity
 import com.himalayandash.app.video.GlRoundCompositor
 import com.himalayandash.app.video.H264DashEncoder
+import com.himalayandash.app.video.LocalMediaProjector
 import com.himalayandash.app.video.NalProcessor
 import com.himalayandash.app.video.RtpH264Packetizer
 import kotlinx.coroutines.CoroutineScope
@@ -39,12 +42,19 @@ import java.util.Locale
 
 /**
  * Foreground service coordinating the Himalayan 450 projection pipeline:
- * Wi-Fi -> K1G Dash Session -> Android Auto Head Unit Server -> GL Compositor -> H.264 RTP.
+ * Wi-Fi -> K1G Dash Session -> (Android Auto | Image | Video) -> GL Compositor -> H.264 RTP.
  */
 class DashProjectionService : Service() {
 
+    enum class ProjectionSource(val label: String) {
+        ANDROID_AUTO("Android Auto"),
+        IMAGE("Image"),
+        VIDEO("Video"),
+    }
+
     data class PipelineSnapshot(
         val running: Boolean = false,
+        val source: ProjectionSource = ProjectionSource.ANDROID_AUTO,
         val wifiStatus: DashWifiConnector.WifiStatus = DashWifiConnector.WifiStatus.Disconnected,
         val dashState: DashSession.State = DashSession.State.IDLE,
         val aaState: AapClient.State = AapClient.State.IDLE,
@@ -60,13 +70,19 @@ class DashProjectionService : Service() {
         const val EXTRA_FPS = "fps"
         const val EXTRA_FIT_MODE = "fit_mode"
         const val EXTRA_JOYSTICK_MODE = "joystick_mode"
+        const val EXTRA_SOURCE = "source"
+        const val EXTRA_MEDIA_URI = "media_uri"
 
         private const val CHANNEL_ID = "himalayan_dash_projection"
         private const val NOTIFICATION_ID = 101
-        private const val MAX_LOGS = 120
+        private const val MAX_LOGS = 200
 
         private val _snapshot = MutableStateFlow(PipelineSnapshot())
         val snapshot: StateFlow<PipelineSnapshot> = _snapshot.asStateFlow()
+
+        fun clearLogs() {
+            _snapshot.update { it.copy(logs = emptyList()) }
+        }
 
         fun start(
             context: Context,
@@ -75,6 +91,8 @@ class DashProjectionService : Service() {
             fps: Int,
             fitMode: GlRoundCompositor.FitMode,
             joystickMode: JoystickInputMapper.Mode,
+            source: ProjectionSource,
+            mediaUri: String?,
         ) {
             val intent = Intent(context, DashProjectionService::class.java).apply {
                 action = ACTION_START
@@ -83,6 +101,8 @@ class DashProjectionService : Service() {
                 putExtra(EXTRA_FPS, fps)
                 putExtra(EXTRA_FIT_MODE, fitMode.name)
                 putExtra(EXTRA_JOYSTICK_MODE, joystickMode.name)
+                putExtra(EXTRA_SOURCE, source.name)
+                putExtra(EXTRA_MEDIA_URI, mediaUri)
             }
             context.startForegroundService(intent)
         }
@@ -110,12 +130,14 @@ class DashProjectionService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     private var wifiConnector: DashWifiConnector? = null
     private var dashSession: DashSession? = null
     private var encoder: H264DashEncoder? = null
     private var compositor: GlRoundCompositor? = null
     private var aapClient: AapClient? = null
+    private var mediaProjector: LocalMediaProjector? = null
     private var stateCollectorJob: Job? = null
 
     override fun onCreate() {
@@ -136,8 +158,10 @@ class DashProjectionService : Service() {
                 val fps = intent.getIntExtra(EXTRA_FPS, 4).coerceIn(4, 6)
                 val fitMode = parseFitMode(intent.getStringExtra(EXTRA_FIT_MODE))
                 val joystickMode = parseJoystickMode(intent.getStringExtra(EXTRA_JOYSTICK_MODE))
+                val source = parseSource(intent.getStringExtra(EXTRA_SOURCE))
+                val mediaUri = intent.getStringExtra(EXTRA_MEDIA_URI)
                 startForegroundWithNotification("Connecting to Himalayan 450...")
-                startPipeline(ssid, password, fps, fitMode, joystickMode)
+                startPipeline(ssid, password, fps, fitMode, joystickMode, source, mediaUri)
             }
             ACTION_UPDATE_OPTIONS -> {
                 val fitMode = parseFitMode(intent.getStringExtra(EXTRA_FIT_MODE))
@@ -164,12 +188,15 @@ class DashProjectionService : Service() {
         fps: Int,
         fitMode: GlRoundCompositor.FitMode,
         joystickMode: JoystickInputMapper.Mode,
+        source: ProjectionSource,
+        mediaUriString: String?,
     ) {
         stopPipeline()
         acquireWakeLock()
         val effectiveSsid = ssid.trim().ifEmpty { DashWifiConnector.DEFAULT_PREFIX }
         val effectivePassword = password.ifEmpty { DashWifiConnector.DEFAULT_PASSWORD }
-        appendLog("Pipeline: starting (target='$effectiveSsid', ${fps}fps, fit=${fitMode.label})")
+        _snapshot.update { it.copy(running = true, source = source) }
+        appendLog("Pipeline: starting (${source.label}, target='$effectiveSsid', ${fps}fps, fit=${fitMode.label})")
 
         val dash = DashSession(
             context = this,
@@ -207,18 +234,36 @@ class DashProjectionService : Service() {
             onLog = ::appendLog,
         )
         compositor = gl
-        val aaSurface = gl.start(encoderSurface)
+        val inputSurface = gl.start(encoderSurface)
 
-        val aa = AapClient(
-            context = this,
-            scope = serviceScope,
-            videoSurface = aaSurface,
-            onLog = ::appendLog,
-        ).apply {
-            this.joystickMode = joystickMode
+        when (source) {
+            ProjectionSource.ANDROID_AUTO -> {
+                val aa = AapClient(
+                    context = this,
+                    scope = serviceScope,
+                    videoSurface = inputSurface,
+                    onLog = ::appendLog,
+                ).apply {
+                    this.joystickMode = joystickMode
+                }
+                aapClient = aa
+                aa.start()
+            }
+            ProjectionSource.IMAGE, ProjectionSource.VIDEO -> {
+                val parsedUri = mediaUriString?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                if (parsedUri == null) {
+                    appendLog("Media: no file selected for ${source.label}")
+                } else {
+                    val projector = LocalMediaProjector(this, serviceScope, inputSurface, gl, ::appendLog)
+                    mediaProjector = projector
+                    if (source == ProjectionSource.IMAGE) {
+                        projector.startImage(parsedUri)
+                    } else {
+                        projector.startVideo(parsedUri)
+                    }
+                }
+            }
         }
-        aapClient = aa
-        aa.start()
 
         val wifi = DashWifiConnector(this, ::appendLog)
         wifiConnector = wifi
@@ -243,7 +288,7 @@ class DashProjectionService : Service() {
                             dash.stop()
                         }
                         DashWifiConnector.WifiStatus.Connecting -> {
-                            updateNotification("Joining $ssid...")
+                            updateNotification("Joining $effectiveSsid...")
                         }
                     }
                 }
@@ -253,13 +298,15 @@ class DashProjectionService : Service() {
                     _snapshot.update { it.copy(dashState = dState) }
                     if (dState == DashSession.State.STREAMING) {
                         enc.requestKeyFrame()
-                        updateNotification("Projecting Android Auto to Himalayan 450")
+                        updateNotification("Projecting ${source.label} to Himalayan 450")
                     }
                 }
             }
-            launch {
-                aa.state.collectLatest { aState ->
-                    _snapshot.update { it.copy(aaState = aState) }
+            aapClient?.let { aa ->
+                launch {
+                    aa.state.collectLatest { aState ->
+                        _snapshot.update { it.copy(aaState = aState) }
+                    }
                 }
             }
         }
@@ -270,6 +317,8 @@ class DashProjectionService : Service() {
     private fun stopPipeline() {
         stateCollectorJob?.cancel()
         stateCollectorJob = null
+        mediaProjector?.stop()
+        mediaProjector = null
         aapClient?.stop()
         aapClient = null
         compositor?.stop()
@@ -305,11 +354,22 @@ class DashProjectionService : Service() {
     private fun parseJoystickMode(raw: String?): JoystickInputMapper.Mode =
         runCatching { JoystickInputMapper.Mode.valueOf(raw.orEmpty()) }.getOrDefault(JoystickInputMapper.Mode.MAP_PAN)
 
+    private fun parseSource(raw: String?): ProjectionSource =
+        runCatching { ProjectionSource.valueOf(raw.orEmpty()) }.getOrDefault(ProjectionSource.ANDROID_AUTO)
+
     private fun acquireWakeLock() {
-        if (wakeLock?.isHeld == true) return
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HimalayanDash::Projection").apply {
-            acquire(6 * 60 * 60 * 1000L)
+        if (wakeLock?.isHeld != true) {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HimalayanDash::Projection").apply {
+                acquire(6 * 60 * 60 * 1000L)
+            }
+        }
+        if (wifiLock?.isHeld != true) {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "HimalayanDash::Wifi").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
         }
     }
 
@@ -318,6 +378,10 @@ class DashProjectionService : Service() {
             if (wakeLock?.isHeld == true) wakeLock?.release()
         }
         wakeLock = null
+        runCatching {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        }
+        wifiLock = null
     }
 
     private fun startForegroundWithNotification(text: String) {

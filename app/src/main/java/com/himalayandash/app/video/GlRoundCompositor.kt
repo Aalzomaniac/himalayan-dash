@@ -19,12 +19,13 @@ import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Dedicated OpenGL ES 2.0 compositor:
- * - Provides an input [Surface] backed by a [SurfaceTexture] for Android Auto's H.264 decoder
- * - Renders onto the [H264DashEncoder] output [Surface] at a steady dash-safe frame rate (4 or 6 fps)
- *   so the Tripper Dash stays alive even when the map is stationary
+ * - Provides an input [Surface] backed by a [SurfaceTexture] for Android Auto, Video, or Image sources
+ * - Preserves source aspect ratio and fits inside the Himalayan 450 round TFT (`528x304` H.264 stream)
  */
 class GlRoundCompositor(
     private val outputWidth: Int = H264DashEncoder.DASH_WIDTH,
@@ -34,13 +35,11 @@ class GlRoundCompositor(
     private val onLog: (String) -> Unit,
 ) {
     enum class FitMode(val label: String) {
-        /** Fits the entire 800x480 screen inside the circular bezel (370x222 centered above telemetry bar). */
         CIRCLE_FIT("Circle Fit"),
-        /** Fits 800x480 inside the 528x300 area (500x300; top corners slightly clipped by bezel). */
         FILL_DOME("Fill Dome"),
-        /** 1.12x zoomed crop filling the upper circular area. */
         ZOOM("Zoom"),
     }
+
     private var glThread: HandlerThread? = null
     private var glHandler: Handler? = null
 
@@ -58,11 +57,13 @@ class GlRoundCompositor(
     private var aPos = 0
     private var aTex = 0
     private var uTexMatrix = 0
-    private var uZoom = 0
+    private var uScale = 0
 
     private val texMatrix = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
     @Volatile private var hasFrame = false
     @Volatile private var running = false
+    @Volatile private var sourceWidth = 800
+    @Volatile private var sourceHeight = 480
 
     private val quadBuffer: FloatBuffer = ByteBuffer
         .allocateDirect(4 * 4 * 4)
@@ -111,6 +112,15 @@ class GlRoundCompositor(
         return requireNotNull(createdSurface) { "GL compositor failed to create input surface" }
     }
 
+    fun updateSourceSize(width: Int, height: Int) {
+        if (width <= 0 || height <= 0) return
+        sourceWidth = width
+        sourceHeight = height
+        glHandler?.post {
+            runCatching { surfaceTexture?.setDefaultBufferSize(width, height) }
+        }
+    }
+
     fun stop() {
         running = false
         val handler = glHandler
@@ -152,14 +162,8 @@ class GlRoundCompositor(
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
         if (hasFrame) {
-            val (vpX, vpY, vpW, vpH, zoom) = when (fitMode) {
-                // Dash glass is 526x300 above the gold telemetry bar; 528x304 adds 4 bottom rows (GL y=4).
-                // 370x222 at x=79, GL y=4 places all four corners of 800x480 cleanly inside the round bezel.
-                FitMode.CIRCLE_FIT -> ViewportSpec(79, 4, 370, 222, 1.0f)
-                FitMode.FILL_DOME -> ViewportSpec(14, 4, 500, 300, 1.0f)
-                FitMode.ZOOM -> ViewportSpec(0, 0, outputWidth, outputHeight, 1.12f)
-            }
-            GLES20.glViewport(vpX, vpY, vpW, vpH)
+            val spec = computeViewport(sourceWidth, sourceHeight, fitMode)
+            GLES20.glViewport(spec.x, spec.y, spec.w, spec.h)
 
             GLES20.glUseProgram(program)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
@@ -174,7 +178,7 @@ class GlRoundCompositor(
             GLES20.glVertexAttribPointer(aTex, 2, GLES20.GL_FLOAT, false, 16, quadBuffer)
 
             GLES20.glUniformMatrix4fv(uTexMatrix, 1, false, texMatrix, 0)
-            GLES20.glUniform1f(uZoom, zoom)
+            GLES20.glUniform2f(uScale, spec.uvScaleX, spec.uvScaleY)
 
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
             GLES20.glDisableVertexAttribArray(aPos)
@@ -183,6 +187,51 @@ class GlRoundCompositor(
 
         EGLExt.eglPresentationTimeANDROID(eglDisplay, encoderEglSurface, SystemClock.elapsedRealtimeNanos())
         EGL14.eglSwapBuffers(eglDisplay, encoderEglSurface)
+    }
+
+    private fun computeViewport(srcW: Int, srcH: Int, mode: FitMode): ViewportSpec {
+        val aspect = (srcW.toDouble() / srcH.coerceAtLeast(1)).coerceIn(0.25, 4.0)
+        return when (mode) {
+            FitMode.CIRCLE_FIT -> {
+                // Dash round screen: 526x300, circle centered at (263, 263), radius 263.
+                // 528x304 adds 4 bottom rows -> GL y=4 rests cleanly on the bike's gold bar.
+                val radius = 263.0
+                val r2 = radius * radius
+                val below = 300.0 - 263.0 // 37
+                var w = 526
+                while (w > 16) {
+                    val half = w / 2.0
+                    val h = w / aspect
+                    val above = h - below
+                    if (h <= 300.0 && half * half + below * below <= r2 && half * half + above * above <= r2) {
+                        break
+                    }
+                    w -= 2
+                }
+                val h = (w / aspect).roundToInt().coerceIn(16, 300)
+                val x = (outputWidth - w) / 2
+                ViewportSpec(x, 4, w, h, 1f, 1f)
+            }
+            FitMode.FILL_DOME -> {
+                val frameW = 526.0
+                val frameH = 300.0
+                val scale = min(frameW / srcW, frameH / srcH)
+                val w = (srcW * scale).roundToInt().coerceIn(16, 526)
+                val h = (srcH * scale).roundToInt().coerceIn(16, 300)
+                val x = (outputWidth - w) / 2
+                ViewportSpec(x, 4, w, h, 1f, 1f)
+            }
+            FitMode.ZOOM -> {
+                // Aspect-preserving center crop + 1.12x zoom into the full 528x304 frame
+                val targetAspect = outputWidth.toDouble() / outputHeight
+                val (cropX, cropY) = if (aspect > targetAspect) {
+                    (aspect / targetAspect).toFloat() to 1f
+                } else {
+                    1f to (targetAspect / aspect).toFloat()
+                }
+                ViewportSpec(0, 0, outputWidth, outputHeight, cropX * 1.12f, cropY * 1.12f)
+            }
+        }
     }
 
     private fun initEgl(encoderSurface: Surface) {
@@ -233,11 +282,11 @@ class GlRoundCompositor(
             attribute vec4 aPos;
             attribute vec4 aTex;
             uniform mat4 uTexMatrix;
-            uniform float uZoom;
+            uniform vec2 uScale;
             varying vec2 vUv;
             void main() {
                 gl_Position = aPos;
-                vec2 centered = (aTex.xy - 0.5) / uZoom + 0.5;
+                vec2 centered = (aTex.xy - 0.5) / uScale + 0.5;
                 vUv = (uTexMatrix * vec4(centered, 0.0, 1.0)).xy;
             }
         """.trimIndent()
@@ -266,7 +315,7 @@ class GlRoundCompositor(
         aPos = GLES20.glGetAttribLocation(program, "aPos")
         aTex = GLES20.glGetAttribLocation(program, "aTex")
         uTexMatrix = GLES20.glGetUniformLocation(program, "uTexMatrix")
-        uZoom = GLES20.glGetUniformLocation(program, "uZoom")
+        uScale = GLES20.glGetUniformLocation(program, "uScale")
     }
 
     private fun compileShader(type: Int, src: String): Int {
@@ -287,7 +336,7 @@ class GlRoundCompositor(
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
 
         val st = SurfaceTexture(textureId).apply {
-            setDefaultBufferSize(800, 480)
+            setDefaultBufferSize(sourceWidth, sourceHeight)
             setOnFrameAvailableListener({ hasFrame = true }, glHandler)
         }
         surfaceTexture = st
@@ -314,5 +363,12 @@ class GlRoundCompositor(
         eglDisplay = EGL14.EGL_NO_DISPLAY
     }
 
-    private data class ViewportSpec(val x: Int, val y: Int, val w: Int, val h: Int, val zoom: Float)
+    private data class ViewportSpec(
+        val x: Int,
+        val y: Int,
+        val w: Int,
+        val h: Int,
+        val uvScaleX: Float,
+        val uvScaleY: Float,
+    )
 }

@@ -11,10 +11,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -27,11 +26,18 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -43,12 +49,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.himalayandash.app.BuildConfig
+import com.himalayandash.app.R
 import com.himalayandash.app.aa.AapClient
 import com.himalayandash.app.aa.JoystickInputMapper
 import com.himalayandash.app.dash.DashSession
@@ -59,7 +71,16 @@ import com.himalayandash.app.video.GlRoundCompositor
 private val HanleAmber = Color(0xFFE8A317)
 private val SlateBg = Color(0xFF121210)
 private val CardBg = Color(0xFF1D1C19)
+private val NavBg = Color(0xFF171614)
 private val ActiveGreen = Color(0xFF3DDC84)
+
+private enum class DashTab(val label: String, val iconRes: Int) {
+    HOME("Home", R.drawable.ic_tab_home),
+    LOGS("Logs", R.drawable.ic_tab_logs),
+    INFO("Info", R.drawable.ic_tab_info),
+}
+
+private const val GITHUB_URL = "https://github.com/Aalzomaniac/himalayan-dash"
 
 @Composable
 fun DashHomeScreen(
@@ -69,25 +90,37 @@ fun DashHomeScreen(
     initialFps: Int,
     initialFitMode: GlRoundCompositor.FitMode,
     initialJoystickMode: JoystickInputMapper.Mode,
+    initialSource: DashProjectionService.ProjectionSource,
+    selectedMediaUri: String?,
+    selectedMediaLabel: String?,
+    batteryUnrestricted: Boolean,
+    onPickImage: () -> Unit,
+    onPickVideo: () -> Unit,
     onScanDash: () -> String?,
     onOptionsChanged: (GlRoundCompositor.FitMode, JoystickInputMapper.Mode) -> Unit,
-    onStart: (ssid: String, password: String, fps: Int, fitMode: GlRoundCompositor.FitMode, joystickMode: JoystickInputMapper.Mode) -> Unit,
+    onSourceChanged: (DashProjectionService.ProjectionSource) -> Unit,
+    onStart: (
+        ssid: String,
+        password: String,
+        fps: Int,
+        fitMode: GlRoundCompositor.FitMode,
+        joystickMode: JoystickInputMapper.Mode,
+        source: DashProjectionService.ProjectionSource,
+    ) -> Unit,
     onStop: () -> Unit,
+    onClearLogs: () -> Unit,
     onOpenAndroidAutoSettings: () -> Unit,
     onOpenWifiSettings: () -> Unit,
+    onRequestBatteryUnrestricted: () -> Unit,
+    onOpenUrl: (String) -> Unit,
 ) {
+    var selectedTab by remember { mutableStateOf(DashTab.HOME) }
     var ssid by remember { mutableStateOf(initialSsid) }
     var password by remember { mutableStateOf(initialPassword) }
     var fps by remember { mutableIntStateOf(initialFps) }
     var fitMode by remember { mutableStateOf(initialFitMode) }
     var joystickMode by remember { mutableStateOf(initialJoystickMode) }
-    val logListState = rememberLazyListState()
-
-    LaunchedEffect(snapshot.logs.size) {
-        if (snapshot.logs.isNotEmpty()) {
-            logListState.scrollToItem(0)
-        }
-    }
+    var source by remember { mutableStateOf(initialSource) }
 
     LaunchedEffect(snapshot.wifiStatus) {
         val connected = snapshot.wifiStatus as? DashWifiConnector.WifiStatus.Connected
@@ -104,215 +137,551 @@ fun DashHomeScreen(
             onPrimary = Color.Black,
         )
     ) {
-        Surface(modifier = Modifier.fillMaxSize(), color = SlateBg) {
-            Column(
+        Scaffold(
+            containerColor = SlateBg,
+            bottomBar = {
+                NavigationBar(containerColor = NavBg) {
+                    DashTab.entries.forEach { tab ->
+                        val selected = selectedTab == tab
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = { selectedTab = tab },
+                            icon = {
+                                Icon(
+                                    painter = painterResource(tab.iconRes),
+                                    contentDescription = tab.label,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = if (tab == DashTab.LOGS && snapshot.logs.isNotEmpty()) {
+                                        "Logs (${snapshot.logs.size})"
+                                    } else {
+                                        tab.label
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = Color.Black,
+                                selectedTextColor = HanleAmber,
+                                indicatorColor = HanleAmber,
+                                unselectedIconColor = Color.Gray,
+                                unselectedTextColor = Color.Gray,
+                            ),
+                        )
+                    }
+                }
+            },
+        ) { innerPadding ->
+            Surface(
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(innerPadding)
+                    .imePadding(),
+                color = SlateBg,
+            ) {
+                when (selectedTab) {
+                    DashTab.HOME -> HomeTabContent(
+                        snapshot = snapshot,
+                        ssid = ssid,
+                        onSsidChange = { ssid = it },
+                        password = password,
+                        onPasswordChange = { password = it },
+                        fps = fps,
+                        onFpsChange = { fps = it },
+                        fitMode = fitMode,
+                        onFitChange = {
+                            fitMode = it
+                            onOptionsChanged(fitMode, joystickMode)
+                        },
+                        joystickMode = joystickMode,
+                        onJoystickChange = {
+                            joystickMode = it
+                            onOptionsChanged(fitMode, joystickMode)
+                        },
+                        source = source,
+                        onSourceChange = {
+                            source = it
+                            onSourceChanged(it)
+                        },
+                        selectedMediaUri = selectedMediaUri,
+                        selectedMediaLabel = selectedMediaLabel,
+                        batteryUnrestricted = batteryUnrestricted,
+                        onPickImage = onPickImage,
+                        onPickVideo = onPickVideo,
+                        onScanDash = { onScanDash()?.let { found -> ssid = found } },
+                        onStart = { onStart(ssid, password, fps, fitMode, joystickMode, source) },
+                        onStop = onStop,
+                        onOpenAndroidAutoSettings = onOpenAndroidAutoSettings,
+                        onOpenWifiSettings = onOpenWifiSettings,
+                        onRequestBatteryUnrestricted = onRequestBatteryUnrestricted,
+                    )
+                    DashTab.LOGS -> LogsTabContent(
+                        logs = snapshot.logs,
+                        onClear = onClearLogs,
+                    )
+                    DashTab.INFO -> InfoTabContent(
+                        batteryUnrestricted = batteryUnrestricted,
+                        onRequestBatteryUnrestricted = onRequestBatteryUnrestricted,
+                        onOpenUrl = onOpenUrl,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeTabContent(
+    snapshot: DashProjectionService.PipelineSnapshot,
+    ssid: String,
+    onSsidChange: (String) -> Unit,
+    password: String,
+    onPasswordChange: (String) -> Unit,
+    fps: Int,
+    onFpsChange: (Int) -> Unit,
+    fitMode: GlRoundCompositor.FitMode,
+    onFitChange: (GlRoundCompositor.FitMode) -> Unit,
+    joystickMode: JoystickInputMapper.Mode,
+    onJoystickChange: (JoystickInputMapper.Mode) -> Unit,
+    source: DashProjectionService.ProjectionSource,
+    onSourceChange: (DashProjectionService.ProjectionSource) -> Unit,
+    selectedMediaUri: String?,
+    selectedMediaLabel: String?,
+    batteryUnrestricted: Boolean,
+    onPickImage: () -> Unit,
+    onPickVideo: () -> Unit,
+    onScanDash: () -> Unit,
+    onStart: () -> Unit,
+    onStop: () -> Unit,
+    onOpenAndroidAutoSettings: () -> Unit,
+    onOpenWifiSettings: () -> Unit,
+    onRequestBatteryUnrestricted: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column {
+                Text(
+                    text = "HIMALAYAN 450",
+                    color = HanleAmber,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.5.sp,
+                )
+                Text(
+                    text = "Tripper Dash Auto",
+                    color = Color.White,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            StatusDot(active = snapshot.dashState == DashSession.State.STREAMING)
+        }
+
+        PipelineStatusCard(snapshot, source)
+
+        if (!batteryUnrestricted) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF2B2212)),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text("Screen-off protection", color = HanleAmber, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Allow unrestricted battery so lock screen won't pause projection", color = Color.LightGray, fontSize = 11.sp)
+                    }
+                    TextButton(onClick = onRequestBatteryUnrestricted) {
+                        Text("Allow", color = HanleAmber)
+                    }
+                }
+            }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = CardBg),
+            shape = RoundedCornerShape(16.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                Text("Projection Source", color = Color.LightGray, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    DashProjectionService.ProjectionSource.entries.forEach { item ->
+                        FilterChip(
+                            selected = source == item,
+                            onClick = { if (!snapshot.running) onSourceChange(item) },
+                            label = {
+                                Text(item.label, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
+                            },
+                        )
+                    }
+                }
+
+                if (source == DashProjectionService.ProjectionSource.IMAGE ||
+                    source == DashProjectionService.ProjectionSource.VIDEO
+                ) {
+                    val isImage = source == DashProjectionService.ProjectionSource.IMAGE
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = selectedMediaLabel ?: if (isImage) "No image chosen" else "No video chosen",
+                                color = if (selectedMediaUri != null) Color.White else Color.Gray,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = if (isImage) "Static image repeated onto dash" else "Video loops silently onto dash",
+                                color = Color.Gray,
+                                fontSize = 11.sp,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = { if (isImage) onPickImage() else onPickVideo() },
+                            enabled = !snapshot.running,
+                        ) {
+                            Text(if (isImage) "Pick Image" else "Pick Video")
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = Color(0xFF2B2A26))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = ssid,
+                        onValueChange = onSsidChange,
+                        label = { Text("Dash Wi-Fi SSID or prefix (RE_)") },
+                        singleLine = true,
+                        enabled = !snapshot.running,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(
+                        onClick = onScanDash,
+                        enabled = !snapshot.running,
+                    ) {
+                        Text("Scan")
+                    }
+                }
+
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = onPasswordChange,
+                    label = { Text("Dash Wi-Fi Password (default 12345678)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    enabled = !snapshot.running,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column {
-                        Text(
-                            text = "HIMALAYAN 450",
-                            color = HanleAmber,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.5.sp,
-                        )
-                        Text(
-                            text = "Tripper Dash Auto",
-                            color = Color.White,
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                    Text("Stream rate", color = Color.LightGray, fontSize = 13.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(4, 6).forEach { choice ->
+                            FilterChip(
+                                selected = fps == choice,
+                                onClick = { if (!snapshot.running) onFpsChange(choice) },
+                                label = { Text("$choice fps") },
+                            )
+                        }
                     }
-                    StatusDot(active = snapshot.dashState == DashSession.State.STREAMING)
                 }
 
-                PipelineStatusCard(snapshot)
-
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = CardBg),
-                    shape = RoundedCornerShape(16.dp),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Dash Screen Fit (live)", color = Color.LightGray, fontSize = 13.sp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            OutlinedTextField(
-                                value = ssid,
-                                onValueChange = { ssid = it },
-                                label = { Text("Dash Wi-Fi SSID or prefix (RE_)") },
-                                singleLine = true,
-                                enabled = !snapshot.running,
-                                modifier = Modifier.weight(1f),
-                            )
-                            OutlinedButton(
-                                onClick = {
-                                    onScanDash()?.let { found -> ssid = found }
+                        GlRoundCompositor.FitMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = fitMode == mode,
+                                onClick = { onFitChange(mode) },
+                                label = {
+                                    Text(mode.label, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
                                 },
-                                enabled = !snapshot.running,
-                            ) {
-                                Text("Scan")
-                            }
-                        }
-                        OutlinedTextField(
-                            value = password,
-                            onValueChange = { password = it },
-                            label = { Text("Dash Wi-Fi Password (default 12345678)") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            enabled = !snapshot.running,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("Stream rate", color = Color.LightGray, fontSize = 14.sp)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf(4, 6).forEach { choice ->
-                                    FilterChip(
-                                        selected = fps == choice,
-                                        onClick = { if (!snapshot.running) fps = choice },
-                                        label = { Text("$choice fps") },
-                                    )
-                                }
-                            }
-                        }
-
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Dash Screen Fit (live)", color = Color.LightGray, fontSize = 13.sp)
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                GlRoundCompositor.FitMode.entries.forEach { mode ->
-                                    FilterChip(
-                                        selected = fitMode == mode,
-                                        onClick = {
-                                            fitMode = mode
-                                            onOptionsChanged(fitMode, joystickMode)
-                                        },
-                                        label = {
-                                            Text(mode.label, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
-                                        },
-                                    )
-                                }
-                            }
-                        }
-
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Joystick Mode (live)", color = Color.LightGray, fontSize = 13.sp)
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                JoystickInputMapper.Mode.entries.forEach { mode ->
-                                    FilterChip(
-                                        selected = joystickMode == mode,
-                                        onClick = {
-                                            joystickMode = mode
-                                            onOptionsChanged(fitMode, joystickMode)
-                                        },
-                                        label = {
-                                            Text(
-                                                if (mode == JoystickInputMapper.Mode.MAP_PAN) "4-Way Pan" else "Media Keys",
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                fontSize = 12.sp,
-                                            )
-                                        },
-                                    )
-                                }
-                            }
-                            Text(
-                                text = "Map: L/R scroll focus, Down clicks. Press Center once for 4-way map pan / arrows.",
-                                color = Color.Gray,
-                                fontSize = 11.sp,
                             )
                         }
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = onOpenAndroidAutoSettings,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("AA Head Unit")
-                    }
-                    OutlinedButton(
-                        onClick = onOpenWifiSettings,
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("Wi-Fi Panel")
+                if (source == DashProjectionService.ProjectionSource.ANDROID_AUTO) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Joystick Mode (live)", color = Color.LightGray, fontSize = 13.sp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            JoystickInputMapper.Mode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = joystickMode == mode,
+                                    onClick = { onJoystickChange(mode) },
+                                    label = {
+                                        Text(
+                                            if (mode == JoystickInputMapper.Mode.MAP_PAN) "4-Way Pan" else "Media Keys",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            fontSize = 12.sp,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Map: L/R scroll focus, Down clicks. Press Center once for 4-way map pan / arrows.",
+                            color = Color.Gray,
+                            fontSize = 11.sp,
+                        )
                     }
                 }
+            }
+        }
 
-                Button(
-                    onClick = {
-                        if (snapshot.running) onStop() else onStart(ssid, password, fps, fitMode, joystickMode)
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(52.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (snapshot.running) Color(0xFFB3261E) else HanleAmber,
-                        contentColor = if (snapshot.running) Color.White else Color.Black,
-                    ),
-                    shape = RoundedCornerShape(14.dp),
+        if (source == DashProjectionService.ProjectionSource.ANDROID_AUTO) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onOpenAndroidAutoSettings,
+                    modifier = Modifier.weight(1f),
                 ) {
+                    Text("AA Head Unit")
+                }
+                OutlinedButton(
+                    onClick = onOpenWifiSettings,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Wi-Fi Panel")
+                }
+            }
+        }
+
+        val needsMedia = source != DashProjectionService.ProjectionSource.ANDROID_AUTO && selectedMediaUri.isNullOrBlank()
+        Button(
+            onClick = {
+                if (snapshot.running) onStop() else onStart()
+            },
+            enabled = snapshot.running || !needsMedia,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (snapshot.running) Color(0xFFB3261E) else HanleAmber,
+                contentColor = if (snapshot.running) Color.White else Color.Black,
+            ),
+            shape = RoundedCornerShape(14.dp),
+        ) {
+            Text(
+                text = when {
+                    snapshot.running -> "STOP PROJECTION"
+                    needsMedia -> "PICK A FILE FIRST"
+                    else -> "START PROJECTION"
+                },
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun LogsTabContent(
+    logs: List<String>,
+    onClear: () -> Unit,
+) {
+    val clipboard = LocalClipboardManager.current
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(logs.size) {
+        if (logs.isNotEmpty()) {
+            listState.scrollToItem(0)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column {
+                Text("DIAGNOSTICS", color = HanleAmber, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
+                Text("Live Logs", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(logs.joinToString("\n")))
+                    },
+                    enabled = logs.isNotEmpty(),
+                ) {
+                    Text("Copy")
+                }
+                OutlinedButton(
+                    onClick = onClear,
+                    enabled = logs.isNotEmpty(),
+                ) {
+                    Text("Clear")
+                }
+            }
+        }
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .background(Color(0xFF0A0A09), RoundedCornerShape(12.dp))
+                .border(1.dp, Color(0xFF2B2A26), RoundedCornerShape(12.dp))
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (logs.isEmpty()) {
+                item {
                     Text(
-                        text = if (snapshot.running) "STOP PROJECTION" else "START PROJECTION",
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.sp,
+                        text = "No log events yet. Start projection on the Home tab to inspect Wi-Fi, K1G, and Android Auto logs.",
+                        color = Color.Gray,
+                        fontSize = 12.sp,
                     )
                 }
+            } else {
+                items(logs.reversed()) { line ->
+                    Text(
+                        text = line,
+                        color = Color(0xFFD6D3C9),
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+            }
+        }
+    }
+}
 
+@Composable
+private fun InfoTabContent(
+    batteryUnrestricted: Boolean,
+    onRequestBatteryUnrestricted: () -> Unit,
+    onOpenUrl: (String) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("ABOUT", color = HanleAmber, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
+        Text("Himalayan Dash", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = CardBg),
+            shape = RoundedCornerShape(16.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                InfoRow("Version", "${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})")
+                HorizontalDivider(color = Color(0xFF2B2A26))
+                InfoRow("Creators", "Aalzomaniac + Gemini")
+                HorizontalDivider(color = Color(0xFF2B2A26))
+                InfoRow("Target Bike", "Royal Enfield Himalayan 450 (Tripper Dash)")
+                HorizontalDivider(color = Color(0xFF2B2A26))
+                InfoRow("License", "GNU AGPL v3.0")
+            }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = CardBg),
+            shape = RoundedCornerShape(16.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("GitHub Repository", color = Color.LightGray, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Text(GITHUB_URL, color = HanleAmber, fontSize = 13.sp)
+                OutlinedButton(
+                    onClick = { onOpenUrl(GITHUB_URL) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Open on GitHub")
+                }
+            }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = CardBg),
+            shape = RoundedCornerShape(16.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text("Lock Screen & Pocket Riding", color = Color.LightGray, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 Text(
-                    text = "Live Diagnostics",
+                    text = if (batteryUnrestricted) {
+                        "Battery optimization is Unrestricted. With CPU + low-latency Wi-Fi locks active, projection continues running when your phone screen is locked."
+                    } else {
+                        "Battery optimization is currently active. Disable battery optimization below so Android does not pause Wi-Fi or projection when you lock your screen."
+                    },
                     color = Color.Gray,
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
                 )
-
-                LazyColumn(
-                    state = logListState,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(210.dp)
-                        .background(Color(0xFF0A0A09), RoundedCornerShape(12.dp))
-                        .border(1.dp, Color(0xFF2B2A26), RoundedCornerShape(12.dp))
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    items(snapshot.logs.reversed()) { line ->
-                        Text(
-                            text = line,
-                            color = Color(0xFFD6D3C9),
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                        )
+                if (!batteryUnrestricted) {
+                    OutlinedButton(
+                        onClick = onRequestBatteryUnrestricted,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Disable Battery Optimization")
                     }
                 }
             }
@@ -321,13 +690,48 @@ fun DashHomeScreen(
 }
 
 @Composable
-private fun PipelineStatusCard(snapshot: DashProjectionService.PipelineSnapshot) {
-    val wifiText = when (val w = snapshot.wifiStatus) {
+private fun InfoRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, color = Color.Gray, fontSize = 13.sp)
+        Spacer(Modifier.width(16.dp))
+        Text(
+            text = value,
+            color = Color.White,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun PipelineStatusCard(
+    snapshot: DashProjectionService.PipelineSnapshot,
+    selectedSource: DashProjectionService.ProjectionSource,
+) {
+    val wifiText = when (snapshot.wifiStatus) {
         DashWifiConnector.WifiStatus.Disconnected -> "Idle"
         DashWifiConnector.WifiStatus.Connecting -> "Connecting"
         is DashWifiConnector.WifiStatus.Connected -> "Linked"
         is DashWifiConnector.WifiStatus.Failed -> "Failed"
     }
+    val activeSource = if (snapshot.running) snapshot.source else selectedSource
+    val sourceText = when (activeSource) {
+        DashProjectionService.ProjectionSource.ANDROID_AUTO -> snapshot.aaState.name
+        DashProjectionService.ProjectionSource.IMAGE -> if (snapshot.running) "IMAGE" else "READY"
+        DashProjectionService.ProjectionSource.VIDEO -> if (snapshot.running) "VIDEO" else "READY"
+    }
+    val sourceOk = when (activeSource) {
+        DashProjectionService.ProjectionSource.ANDROID_AUTO -> snapshot.aaState == AapClient.State.ACTIVE
+        DashProjectionService.ProjectionSource.IMAGE,
+        DashProjectionService.ProjectionSource.VIDEO -> snapshot.running
+    }
+
     Card(
         colors = CardDefaults.cardColors(containerColor = CardBg),
         shape = RoundedCornerShape(14.dp),
@@ -340,7 +744,7 @@ private fun PipelineStatusCard(snapshot: DashProjectionService.PipelineSnapshot)
         ) {
             StatusColumn("Dash Wi-Fi", wifiText, snapshot.wifiStatus is DashWifiConnector.WifiStatus.Connected)
             StatusColumn("K1G Dash", snapshot.dashState.name, snapshot.dashState == DashSession.State.STREAMING)
-            StatusColumn("Android Auto", snapshot.aaState.name, snapshot.aaState == AapClient.State.ACTIVE)
+            StatusColumn(activeSource.label, sourceText, sourceOk)
         }
     }
 }
