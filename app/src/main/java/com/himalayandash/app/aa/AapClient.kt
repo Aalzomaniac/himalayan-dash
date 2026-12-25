@@ -9,6 +9,7 @@ import com.andrerinas.headunitrevived.aap.protocol.proto.Input
 import com.andrerinas.headunitrevived.aap.protocol.proto.Media
 import com.andrerinas.headunitrevived.aap.protocol.proto.Sensors
 import com.google.protobuf.Message
+import com.google.protobuf.UnknownFieldSet
 import com.himalayandash.app.BuildConfig
 import com.himalayandash.app.dash.DashButtonEvent
 import kotlinx.coroutines.CoroutineScope
@@ -367,6 +368,8 @@ class AapClient(
             .setMediaSinkService(
                 Control.Service.MediaSinkService.newBuilder()
                     .setAvailableType(Media.MediaCodecType.MEDIA_CODEC_VIDEO_H264_BP)
+                    .setAudioType(Media.AudioStreamType.NONE)
+                    .setAvailableWhileInCall(true)
                     .addVideoConfigs(
                         Control.Service.MediaSinkService.VideoConfiguration.newBuilder()
                             .setCodecResolution(Control.Service.MediaSinkService.VideoConfiguration.VideoCodecResolutionType._800x480)
@@ -431,14 +434,19 @@ class AapClient(
             .setDisplayName("Himalayan 450")
             .setHeadunitInfo(
                 Common.HeadUnitInfo.newBuilder()
-                    .setMake("Royal Enfield")
-                    .setModel("Himalayan 450")
-                    .setYear("2026")
-                    .setVehicleId("himalayan-450-dash")
                     .setHeadUnitMake("HimalayanDash")
                     .setHeadUnitModel("TripperDash")
-                    .setHeadUnitSoftwareBuild("1")
+                    .setMake("2026")
+                    .setModel("himalayan-450-dash")
+                    .setYear("HimalayanDash")
+                    .setHeadUnitSoftwareBuild("TripperDash")
+                    .setVehicleId("1")
                     .setHeadUnitSoftwareVersion(BuildConfig.VERSION_NAME)
+                    .setUnknownFields(
+                        UnknownFieldSet.newBuilder()
+                            .addField(9, UnknownFieldSet.Field.newBuilder().addVarint(3L).build())
+                            .build()
+                    )
             )
             .addServices(sensorSvc)
             .addServices(videoSvc)
