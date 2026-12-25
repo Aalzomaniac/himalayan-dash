@@ -47,8 +47,9 @@ class AapClient(
         private const val CHAN_SEN = 1
         private const val CHAN_VID = 2
         private const val CHAN_INP = 3
-        private const val CHAN_AUD = 6
+        private const val CHAN_AU2 = 5
         private const val CHAN_MIC = 7
+        private val ANNOUNCED_CHANNELS = setOf(CHAN_CTR, CHAN_SEN, CHAN_VID, CHAN_INP, CHAN_AU2, CHAN_MIC)
         private const val MAX_FRAME = 4 * 1024 * 1024
     }
 
@@ -90,9 +91,9 @@ class AapClient(
         if (_state.value != State.ACTIVE) return
         val keycode = JoystickInputMapper.toAndroidAutoKey(event) ?: return
         scope.launch(Dispatchers.IO) {
-            sendProto(CHAN_INP, 0x0B, Input.MsgType.EVENT_VALUE, JoystickInputMapper.buildKeyReport(keycode, true))
+            sendProto(CHAN_INP, Input.MsgType.EVENT_VALUE, JoystickInputMapper.buildKeyReport(keycode, true))
             delay(40)
-            sendProto(CHAN_INP, 0x0B, Input.MsgType.EVENT_VALUE, JoystickInputMapper.buildKeyReport(keycode, false))
+            sendProto(CHAN_INP, Input.MsgType.EVENT_VALUE, JoystickInputMapper.buildKeyReport(keycode, false))
         }
     }
 
@@ -102,7 +103,7 @@ class AapClient(
             _state.value = State.CONNECTING
             sock.connect(InetSocketAddress(HOST, PORT), 800)
             sock.tcpNoDelay = true
-            sock.soTimeout = 5_000
+            sock.soTimeout = 15_000
             socket = sock
         } catch (_: Exception) {
             runCatching { sock.close() }
@@ -113,13 +114,14 @@ class AapClient(
             return
         }
 
+        var pingJob: Job? = null
         try {
             val inp = DataInputStream(sock.getInputStream())
             val out = sock.getOutputStream()
             output = out
 
-            // 1. Version handshake (AAP 1.7)
-            val verReq = buildRawAapFrame(CHAN_CTR, 3, 1, byteArrayOf(0, 1, 0, 7))
+            // 1. Version handshake (AAP 1.2)
+            val verReq = buildRawAapFrame(CHAN_CTR, 3, 1, byteArrayOf(0, 1, 0, 2))
             synchronized(sendLock) {
                 out.write(verReq)
                 out.flush()
@@ -129,6 +131,12 @@ class AapClient(
             val verTotal = ((verHeader[2].toInt() and 0xFF) shl 8) or (verHeader[3].toInt() and 0xFF)
             val verPayload = ByteArray((verTotal - 2).coerceAtLeast(0))
             inp.readFully(verPayload)
+            if (verPayload.size >= 6) {
+                val maj = ((verPayload[0].toInt() and 0xFF) shl 8) or (verPayload[1].toInt() and 0xFF)
+                val min = ((verPayload[2].toInt() and 0xFF) shl 8) or (verPayload[3].toInt() and 0xFF)
+                val st = (((verPayload[4].toInt() and 0xFF) shl 8) or (verPayload[5].toInt() and 0xFF)).toShort().toInt()
+                onLog("AA: version response $maj.$min (status=$st)")
+            }
 
             // 2. TLS handshake
             val tlsEngine = AapTlsEngine(context, onLog)
@@ -155,6 +163,17 @@ class AapClient(
             _state.value = State.ACTIVE
             onLog("AA: session active, awaiting service discovery")
 
+            pingJob = scope.launch(Dispatchers.IO) {
+                while (isActive && running && !sock.isClosed) {
+                    delay(5_000)
+                    sendProto(
+                        CHAN_CTR,
+                        Control.ControlMsgType.MESSAGE_PING_REQUEST_VALUE,
+                        Control.PingRequest.newBuilder().setTimestamp(SystemClock.elapsedRealtimeNanos()).build(),
+                    )
+                }
+            }
+
             // 4. Encrypted frame read loop
             val header = ByteArray(4)
             val skip = ByteArray(4)
@@ -163,6 +182,10 @@ class AapClient(
                     inp.readFully(header)
                 } catch (_: java.net.SocketTimeoutException) {
                     continue
+                }
+                if (header.all { it == 0xFF.toByte() }) {
+                    onLog("AA: clean disconnect marker received")
+                    break
                 }
                 val chan = header[0].toInt() and 0xFF
                 val flags = header[1].toInt() and 0xFF
@@ -181,6 +204,7 @@ class AapClient(
         } catch (e: Exception) {
             if (running) onLog("AA: session ended (${e.message})")
         } finally {
+            pingJob?.cancel()
             closeSocket()
             if (running) _state.value = State.DROPPED
         }
@@ -188,63 +212,87 @@ class AapClient(
 
     private fun handleDecryptedFrame(chan: Int, flags: Int, plain: ByteArray, vChan: AapVideoChannel) {
         if (chan == CHAN_VID && vChan.onMessage(flags, plain)) {
-            sendMediaAck(chan)
+            if ((flags and 0x01) != 0) sendMediaAck(chan)
             return
         }
         if (plain.size < 2) return
         val msgType = ((plain[0].toInt() and 0xFF) shl 8) or (plain[1].toInt() and 0xFF)
 
-        if (chan == CHAN_AUD && (msgType == 0 || msgType == 1)) {
+        if (chan == CHAN_AU2 && (msgType == 0 || msgType == 1)) {
             sendMediaAck(chan)
             return
         }
 
         val payload = plain.copyOfRange(2, plain.size)
         if (msgType == Control.ControlMsgType.MESSAGE_CHANNEL_OPEN_REQUEST_VALUE) {
-            val status = Common.MessageStatus.STATUS_SUCCESS
-            sendProto(chan, 0x0F, Control.ControlMsgType.MESSAGE_CHANNEL_OPEN_RESPONSE_VALUE, Control.ChannelOpenResponse.newBuilder().setStatus(status).build())
+            val status = if (chan in ANNOUNCED_CHANNELS) {
+                Common.MessageStatus.STATUS_SUCCESS
+            } else {
+                Common.MessageStatus.STATUS_INVALID_CHANNEL
+            }
+            sendProto(
+                chan,
+                Control.ControlMsgType.MESSAGE_CHANNEL_OPEN_RESPONSE_VALUE,
+                Control.ChannelOpenResponse.newBuilder().setStatus(status).build(),
+            )
+            if (status == Common.MessageStatus.STATUS_SUCCESS && chan == CHAN_SEN) {
+                sendDrivingUnrestricted()
+            }
             return
         }
 
         when (chan) {
             CHAN_CTR -> handleControl(msgType, payload)
-            CHAN_VID, CHAN_AUD, CHAN_MIC -> handleMediaControl(chan, msgType, payload)
+            CHAN_VID, CHAN_AU2, CHAN_MIC -> handleMediaControl(chan, msgType, payload)
             CHAN_INP -> if (msgType == Input.MsgType.BINDINGREQUEST_VALUE) {
-                sendProto(chan, 0x0F, Input.MsgType.BINDINGRESPONSE_VALUE, Input.BindingResponse.newBuilder().setStatus(Common.MessageStatus.STATUS_SUCCESS).build())
+                sendProto(
+                    chan,
+                    Input.MsgType.BINDINGRESPONSE_VALUE,
+                    Input.BindingResponse.newBuilder().setStatus(Common.MessageStatus.STATUS_SUCCESS).build(),
+                )
             }
             CHAN_SEN -> if (msgType == Sensors.SensorsMsgType.SENSOR_STARTREQUEST_VALUE) {
                 val req = Sensors.SensorRequest.parseFrom(payload)
-                sendProto(chan, 0x0F, Sensors.SensorsMsgType.SENSOR_STARTRESPONSE_VALUE, Sensors.SensorResponse.newBuilder().setStatus(Common.MessageStatus.STATUS_SUCCESS).build())
+                sendProto(
+                    chan,
+                    Sensors.SensorsMsgType.SENSOR_STARTRESPONSE_VALUE,
+                    Sensors.SensorResponse.newBuilder().setStatus(Common.MessageStatus.STATUS_SUCCESS).build(),
+                )
                 if (req.type == Sensors.SensorType.NIGHT) {
                     val night = Sensors.SensorBatch.newBuilder()
                         .addNightMode(Sensors.SensorBatch.NightData.newBuilder().setIsNightMode(false))
                         .build()
-                    sendProto(CHAN_SEN, 0x0F, Sensors.SensorsMsgType.SENSOR_EVENT_VALUE, night)
+                    sendProto(CHAN_SEN, Sensors.SensorsMsgType.SENSOR_EVENT_VALUE, night)
                 } else if (req.type == Sensors.SensorType.DRIVING_STATUS) {
-                    val driving = Sensors.SensorBatch.newBuilder()
-                        .addDrivingStatus(
-                            Sensors.SensorBatch.DrivingStatusData.newBuilder()
-                                .setStatus(Sensors.SensorBatch.DrivingStatusData.Status.UNRESTRICTED_VALUE)
-                        )
-                        .build()
-                    sendProto(CHAN_SEN, 0x0F, Sensors.SensorsMsgType.SENSOR_EVENT_VALUE, driving)
+                    sendDrivingUnrestricted()
                 }
             }
         }
+    }
+
+    private fun sendDrivingUnrestricted() {
+        val driving = Sensors.SensorBatch.newBuilder()
+            .addDrivingStatus(
+                Sensors.SensorBatch.DrivingStatusData.newBuilder()
+                    .setStatus(Sensors.SensorBatch.DrivingStatusData.Status.UNRESTRICTED_VALUE)
+            )
+            .build()
+        sendProto(CHAN_SEN, Sensors.SensorsMsgType.SENSOR_EVENT_VALUE, driving)
     }
 
     private fun handleControl(msgType: Int, payload: ByteArray) {
         when (msgType) {
             Control.ControlMsgType.MESSAGE_SERVICE_DISCOVERY_REQUEST_VALUE -> {
                 onLog("AA: sending motorcycle ServiceDiscoveryResponse (800x480)")
-                sendProto(CHAN_CTR, 0x0B, Control.ControlMsgType.MESSAGE_SERVICE_DISCOVERY_RESPONSE_VALUE, buildServiceDiscovery())
+                sendProto(CHAN_CTR, Control.ControlMsgType.MESSAGE_SERVICE_DISCOVERY_RESPONSE_VALUE, buildServiceDiscovery())
             }
             Control.ControlMsgType.MESSAGE_PING_REQUEST_VALUE -> {
                 val req = Control.PingRequest.parseFrom(payload)
-                sendProto(CHAN_CTR, 0x0B, Control.ControlMsgType.MESSAGE_PING_RESPONSE_VALUE, Control.PingResponse.newBuilder().setTimestamp(req.timestamp).build())
+                sendProto(CHAN_CTR, Control.ControlMsgType.MESSAGE_PING_RESPONSE_VALUE, Control.PingResponse.newBuilder().setTimestamp(req.timestamp).build())
             }
+            Control.ControlMsgType.MESSAGE_PING_RESPONSE_VALUE -> Unit
             Control.ControlMsgType.MESSAGE_NAV_FOCUS_REQUEST_VALUE -> {
-                sendProto(CHAN_CTR, 0x0B, Control.ControlMsgType.MESSAGE_NAV_FOCUS_NOTIFICATION_VALUE, Control.NavFocusNotification.newBuilder().setFocusType(Control.NavFocusType.NAV_FOCUS_2).build())
+                sendProto(CHAN_CTR, Control.ControlMsgType.MESSAGE_NAV_FOCUS_NOTIFICATION_VALUE, Control.NavFocusNotification.newBuilder().setFocusType(Control.NavFocusType.NAV_FOCUS_2).build())
             }
             Control.ControlMsgType.MESSAGE_AUDIO_FOCUS_REQUEST_VALUE -> {
                 val req = Control.AudioFocusRequestNotification.parseFrom(payload)
@@ -254,10 +302,11 @@ class AapClient(
                     Control.AudioFocusRequestNotification.AudioFocusRequestType.GAIN_TRANSIENT_MAY_DUCK -> Control.AudioFocusNotification.AudioFocusStateType.STATE_GAIN_TRANSIENT_GUIDANCE_ONLY
                     else -> Control.AudioFocusNotification.AudioFocusStateType.STATE_GAIN
                 }
-                sendProto(CHAN_CTR, 0x0B, Control.ControlMsgType.MESSAGE_AUDIO_FOCUS_NOTIFICATION_VALUE, Control.AudioFocusNotification.newBuilder().setFocusState(state).build())
+                sendProto(CHAN_CTR, Control.ControlMsgType.MESSAGE_AUDIO_FOCUS_NOTIFICATION_VALUE, Control.AudioFocusNotification.newBuilder().setFocusState(state).build())
             }
             Control.ControlMsgType.MESSAGE_BYEBYE_REQUEST_VALUE -> {
-                sendProto(CHAN_CTR, 0x0B, Control.ControlMsgType.MESSAGE_BYEBYE_RESPONSE_VALUE, Control.ByeByeResponse.getDefaultInstance())
+                onLog("AA: received ByeBye from Android Auto")
+                sendProto(CHAN_CTR, Control.ControlMsgType.MESSAGE_BYEBYE_RESPONSE_VALUE, Control.ByeByeResponse.getDefaultInstance())
                 closeSocket()
             }
         }
@@ -272,7 +321,7 @@ class AapClient(
                     .setMaxUnacked(maxUnacked)
                     .addConfigurationIndices(0)
                     .build()
-                sendProto(chan, 0x0F, Media.MsgType.MEDIA_MESSAGE_CONFIG_VALUE, cfg)
+                sendProto(chan, Media.MsgType.MEDIA_MESSAGE_CONFIG_VALUE, cfg)
                 if (chan == CHAN_VID) {
                     sendVideoFocus(gain = true, unsolicited = true)
                 }
@@ -280,6 +329,7 @@ class AapClient(
             Media.MsgType.MEDIA_MESSAGE_START_VALUE -> {
                 val start = Media.Start.parseFrom(payload)
                 sessionIds[chan] = start.sessionId
+                onLog("AA: channel $chan started (session=${start.sessionId})")
             }
             Media.MsgType.MEDIA_MESSAGE_VIDEO_FOCUS_REQUEST_VALUE -> {
                 val req = Media.VideoFocusRequestNotification.parseFrom(payload)
@@ -292,7 +342,6 @@ class AapClient(
                 val status = if (req.open) Common.MessageStatus.STATUS_INTERNAL_ERROR_VALUE else Common.MessageStatus.STATUS_SUCCESS_VALUE
                 sendProto(
                     chan,
-                    0x0F,
                     Media.MsgType.MEDIA_MESSAGE_MICROPHONE_RESPONSE_VALUE,
                     Media.MicrophoneResponse.newBuilder()
                         .setStatus(status)
@@ -308,7 +357,7 @@ class AapClient(
             .setMode(if (gain) Media.VideoFocusMode.VIDEO_FOCUS_PROJECTED else Media.VideoFocusMode.VIDEO_FOCUS_NATIVE)
             .setUnsolicited(unsolicited)
             .build()
-        sendProto(CHAN_VID, 0x0F, Media.MsgType.MEDIA_MESSAGE_VIDEO_FOCUS_NOTIFICATION_VALUE, focus)
+        sendProto(CHAN_VID, Media.MsgType.MEDIA_MESSAGE_VIDEO_FOCUS_NOTIFICATION_VALUE, focus)
     }
 
     private fun requestKeyframeRecovery() {
@@ -325,12 +374,13 @@ class AapClient(
     private fun sendMediaAck(chan: Int) {
         val sessionId = sessionIds[chan] ?: return
         val ack = Media.Ack.newBuilder().setSessionId(sessionId).setAck(1).build()
-        sendProto(chan, 0x0F, Media.MsgType.MEDIA_MESSAGE_ACK_VALUE, ack)
+        sendProto(chan, Media.MsgType.MEDIA_MESSAGE_ACK_VALUE, ack)
     }
 
-    private fun sendProto(chan: Int, flags: Int, msgType: Int, msg: Message) {
+    private fun sendProto(chan: Int, msgType: Int, msg: Message) {
         val tlsEngine = tls ?: return
         val out = output ?: return
+        val flags = if (chan != CHAN_CTR && msgType in 1..26) 0x0F else 0x0B
         val body = msg.toByteArray()
         val plain = ByteArray(2 + body.size)
         plain[0] = ((msgType ushr 8) and 0xFF).toByte()
@@ -391,16 +441,16 @@ class AapClient(
             .build()
 
         val systemAudioSvc = Control.Service.newBuilder()
-            .setId(CHAN_AUD)
+            .setId(CHAN_AU2)
             .setMediaSinkService(
                 Control.Service.MediaSinkService.newBuilder()
                     .setAvailableType(Media.MediaCodecType.MEDIA_CODEC_AUDIO_PCM)
                     .setAudioType(Media.AudioStreamType.SYSTEM)
                     .addAudioConfigs(
                         Media.AudioConfiguration.newBuilder()
-                            .setSampleRate(48000)
+                            .setSampleRate(16000)
                             .setNumberOfBits(16)
-                            .setNumberOfChannels(2)
+                            .setNumberOfChannels(1)
                     )
             )
             .build()

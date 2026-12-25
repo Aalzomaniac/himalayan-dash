@@ -61,9 +61,9 @@ class AapTlsEngine(
         private fun buildSslContext(context: Context): SSLContext {
             val provider = ensureConscrypt()
             val ctx = if (provider != null) {
-                SSLContext.getInstance("TLSv1.2", provider)
+                SSLContext.getInstance("TLS", provider)
             } else {
-                SSLContext.getInstance("TLSv1.2")
+                SSLContext.getInstance("TLS")
             }
 
             val cert = context.resources.openRawResource(R.raw.aa_cert).use { stream ->
@@ -111,6 +111,7 @@ class AapTlsEngine(
     fun performHandshake(input: DataInputStream, output: OutputStream): Boolean {
         engine = sslContext.createSSLEngine("android-auto", 5277).apply {
             useClientMode = true
+            restrictNamedGroups(this)
         }
         val session = engine.session
         txBuf = ByteBuffer.allocateDirect(session.packetBufferSize.coerceAtLeast(32_768))
@@ -186,6 +187,14 @@ class AapTlsEngine(
 
         onLog("AA TLS: connected (${engine.session.protocol} / ${engine.session.cipherSuite})")
         return true
+    }
+
+    private fun restrictNamedGroups(sslEngine: SSLEngine) {
+        runCatching {
+            val m = sslEngine.javaClass.getDeclaredMethod("setNamedGroups", Array<String>::class.java)
+            m.isAccessible = true
+            m.invoke(sslEngine, arrayOf("X25519", "P-256", "P-384"))
+        }
     }
 
     fun decrypt(ciphertext: ByteArray, offset: Int, length: Int): ByteArray? = synchronized(cryptoLock) {

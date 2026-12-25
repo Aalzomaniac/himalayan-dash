@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -76,6 +77,13 @@ fun DashHomeScreen(
     var password by remember { mutableStateOf(initialPassword) }
     var fps by remember { mutableIntStateOf(initialFps) }
     var zoomToCircle by remember { mutableStateOf(initialZoomCircle) }
+    val logListState = rememberLazyListState()
+
+    LaunchedEffect(snapshot.logs.size) {
+        if (snapshot.logs.isNotEmpty()) {
+            logListState.scrollToItem(0)
+        }
+    }
 
     LaunchedEffect(snapshot.wifiStatus) {
         val connected = snapshot.wifiStatus as? DashWifiConnector.WifiStatus.Connected
@@ -248,6 +256,7 @@ fun DashHomeScreen(
                 )
 
                 LazyColumn(
+                    state = logListState,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(210.dp)
