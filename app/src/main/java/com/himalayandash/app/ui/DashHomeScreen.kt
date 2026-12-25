@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -29,6 +31,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -59,6 +62,7 @@ fun DashHomeScreen(
     initialPassword: String,
     initialFps: Int,
     initialZoomCircle: Boolean,
+    onScanDash: () -> String?,
     onStart: (ssid: String, password: String, fps: Int, zoomToCircle: Boolean) -> Unit,
     onStop: () -> Unit,
     onOpenAndroidAutoSettings: () -> Unit,
@@ -68,6 +72,13 @@ fun DashHomeScreen(
     var password by remember { mutableStateOf(initialPassword) }
     var fps by remember { mutableIntStateOf(initialFps) }
     var zoomToCircle by remember { mutableStateOf(initialZoomCircle) }
+
+    LaunchedEffect(snapshot.wifiStatus) {
+        val connected = snapshot.wifiStatus as? DashWifiConnector.WifiStatus.Connected
+        if (connected != null && connected.resolvedSsid.length > DashWifiConnector.DEFAULT_PREFIX.length) {
+            ssid = connected.resolvedSsid
+        }
+    }
 
     MaterialTheme(
         colorScheme = darkColorScheme(
@@ -81,6 +92,8 @@ fun DashHomeScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -117,18 +130,32 @@ fun DashHomeScreen(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        OutlinedTextField(
-                            value = ssid,
-                            onValueChange = { ssid = it },
-                            label = { Text("Dash Wi-Fi SSID (e.g. RE_DASH_1234)") },
-                            singleLine = true,
-                            enabled = !snapshot.running,
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
-                        )
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = ssid,
+                                onValueChange = { ssid = it },
+                                label = { Text("Dash Wi-Fi SSID or prefix (RE_)") },
+                                singleLine = true,
+                                enabled = !snapshot.running,
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    onScanDash()?.let { found -> ssid = found }
+                                },
+                                enabled = !snapshot.running,
+                            ) {
+                                Text("Scan")
+                            }
+                        }
                         OutlinedTextField(
                             value = password,
                             onValueChange = { password = it },
-                            label = { Text("Dash Wi-Fi Password") },
+                            label = { Text("Dash Wi-Fi Password (default 12345678)") },
                             visualTransformation = PasswordVisualTransformation(),
                             singleLine = true,
                             enabled = !snapshot.running,

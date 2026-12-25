@@ -129,7 +129,9 @@ class DashProjectionService : Service() {
     private fun startPipeline(ssid: String, password: String, fps: Int, zoomToCircle: Boolean) {
         stopPipeline()
         acquireWakeLock()
-        appendLog("Pipeline: starting (SSID='$ssid', ${fps}fps, circleZoom=$zoomToCircle)")
+        val effectiveSsid = ssid.trim().ifEmpty { DashWifiConnector.DEFAULT_PREFIX }
+        val effectivePassword = password.ifEmpty { DashWifiConnector.DEFAULT_PASSWORD }
+        appendLog("Pipeline: starting (target='$effectiveSsid', ${fps}fps, circleZoom=$zoomToCircle)")
 
         val dash = DashSession(
             context = this,
@@ -187,8 +189,12 @@ class DashProjectionService : Service() {
                     _snapshot.update { it.copy(running = true, wifiStatus = wStatus) }
                     when (wStatus) {
                         is DashWifiConnector.WifiStatus.Connected -> {
-                            dash.start(wStatus.network, ssid)
-                            updateNotification("Connected to dash Wi-Fi")
+                            getSharedPreferences("himalayan_dash_prefs", Context.MODE_PRIVATE)
+                                .edit()
+                                .putString("ssid", wStatus.resolvedSsid)
+                                .apply()
+                            dash.start(wStatus.network, wStatus.resolvedSsid)
+                            updateNotification("Connected to ${wStatus.resolvedSsid}")
                         }
                         is DashWifiConnector.WifiStatus.Failed -> {
                             updateNotification(wStatus.reason)
@@ -218,7 +224,7 @@ class DashProjectionService : Service() {
             }
         }
 
-        wifi.connect(ssid, password)
+        wifi.connect(effectiveSsid, effectivePassword)
     }
 
     private fun stopPipeline() {
