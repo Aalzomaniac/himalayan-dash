@@ -17,7 +17,8 @@
 
 syntax = "proto2";
 
-package com.andrerinas.headunitrevived.aap.protocol.proto;
+package aap.input;
+option java_package = "com.andrerinas.headunitrevived.aap.protocol.proto";
 option java_outer_classname = "Input";
 
 import "common.proto";
@@ -92,5 +93,5 @@ message KeyBindingRequest {
 }
 
 message BindingResponse {
-  required MessageStatus status = 1;
+  required com.andrerinas.headunitrevived.aap.protocol.proto.MessageStatus status = 1;
 }

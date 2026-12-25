@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -183,7 +184,7 @@ class DashProjectionService : Service() {
         stateCollectorJob = serviceScope.launch {
             launch {
                 wifi.status.collectLatest { wStatus ->
-                    _snapshot.value = _snapshot.value.copy(running = true, wifiStatus = wStatus)
+                    _snapshot.update { it.copy(running = true, wifiStatus = wStatus) }
                     when (wStatus) {
                         is DashWifiConnector.WifiStatus.Connected -> {
                             dash.start(wStatus.network, ssid)
@@ -203,7 +204,7 @@ class DashProjectionService : Service() {
             }
             launch {
                 dash.state.collectLatest { dState ->
-                    _snapshot.value = _snapshot.value.copy(dashState = dState)
+                    _snapshot.update { it.copy(dashState = dState) }
                     if (dState == DashSession.State.STREAMING) {
                         enc.requestKeyFrame()
                         updateNotification("Projecting Android Auto to Himalayan 450")
@@ -212,7 +213,7 @@ class DashProjectionService : Service() {
             }
             launch {
                 aa.state.collectLatest { aState ->
-                    _snapshot.value = _snapshot.value.copy(aaState = aState)
+                    _snapshot.update { it.copy(aaState = aState) }
                 }
             }
         }
@@ -234,20 +235,22 @@ class DashProjectionService : Service() {
         wifiConnector?.disconnect()
         wifiConnector = null
         releaseWakeLock()
-        _snapshot.value = _snapshot.value.copy(
-            running = false,
-            wifiStatus = DashWifiConnector.WifiStatus.Disconnected,
-            dashState = DashSession.State.IDLE,
-            aaState = AapClient.State.IDLE,
-        )
+        _snapshot.update {
+            it.copy(
+                running = false,
+                wifiStatus = DashWifiConnector.WifiStatus.Disconnected,
+                dashState = DashSession.State.IDLE,
+                aaState = AapClient.State.IDLE,
+            )
+        }
     }
 
     private fun appendLog(line: String) {
         val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
         val entry = "$stamp  $line"
-        val current = _snapshot.value.logs
-        val updated = (current + entry).takeLast(MAX_LOGS)
-        _snapshot.value = _snapshot.value.copy(logs = updated)
+        _snapshot.update { current ->
+            current.copy(logs = (current.logs + entry).takeLast(MAX_LOGS))
+        }
     }
 
     private fun acquireWakeLock() {

@@ -72,8 +72,14 @@ class DashSession(
     private var keepAliveJob: Job? = null
     private var dashAuth: DashAuth? = null
 
-    private val ctrlDest = InetSocketAddress(InetAddress.getByName(BROADCAST_IP), CTRL_PORT)
-    private val rtpDest = InetSocketAddress(InetAddress.getByName(DASH_IP), RTP_PORT)
+    private val ctrlDest = InetSocketAddress(
+        InetAddress.getByAddress(byteArrayOf(192.toByte(), 168.toByte(), 1, 255.toByte())),
+        CTRL_PORT,
+    )
+    private val rtpDest = InetSocketAddress(
+        InetAddress.getByAddress(byteArrayOf(192.toByte(), 168.toByte(), 1, 1)),
+        RTP_PORT,
+    )
 
     fun start(network: Network, ssid: String) {
         stop()
@@ -154,27 +160,43 @@ class DashSession(
     }
 
     fun stop() {
-        if (streamingActive) {
-            runCatching {
-                sendControl(DashCommands.projectionStop())
-                sendControl(DashCommands.projectionOff())
-                sendControl(DashCommands.exitBack())
-                sendControl(DashCommands.exitProjectionIdle())
-                sendControl(DashCommands.exitSessionBoundary())
-            }
-        }
+        val wasStreaming = streamingActive
+        val rx = rxSocket
+        val tx = txSocket
+        val rtp = rtpSocket
+
         running = false
         streamingActive = false
         authConfirmed = false
         rxJob?.cancel()
         keepAliveJob?.cancel()
-        runCatching { rxSocket?.close() }
-        runCatching { txSocket?.close() }
-        runCatching { rtpSocket?.close() }
         rxSocket = null
         txSocket = null
         rtpSocket = null
         _state.value = State.IDLE
+
+        if (rx != null || tx != null || rtp != null) {
+            Thread({
+                if (wasStreaming && tx != null && !tx.isClosed) {
+                    runCatching {
+                        listOf(
+                            DashCommands.projectionStop(),
+                            DashCommands.projectionOff(),
+                            DashCommands.exitBack(),
+                            DashCommands.exitProjectionIdle(),
+                            DashCommands.exitSessionBoundary(),
+                        ).forEach { pkt ->
+                            val numbered = K1gPacket.patchSeq(pkt, seq.getAndIncrement() and 0xFF)
+                            tx.send(DatagramPacket(numbered, numbered.size, ctrlDest))
+                            Thread.sleep(5)
+                        }
+                    }
+                }
+                runCatching { rx?.close() }
+                runCatching { tx?.close() }
+                runCatching { rtp?.close() }
+            }, "DashTeardown").start()
+        }
     }
 
     private suspend fun sendBurst() {

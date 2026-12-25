@@ -53,11 +53,13 @@ class H264DashEncoder(
             }
         }
 
+        var candidate: MediaCodec? = null
         val enc = try {
-            MediaCodec.createEncoderByType(MIME).apply {
+            MediaCodec.createEncoderByType(MIME).also { candidate = it }.apply {
                 configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             }
         } catch (_: Exception) {
+            runCatching { candidate?.release() }
             // Fallback without strict CBR/profile constraints on picky chipsets
             val fallbackFormat = MediaFormat.createVideoFormat(MIME, width, height).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)

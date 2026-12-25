@@ -18,6 +18,7 @@
 syntax = "proto2";
 
 package com.andrerinas.headunitrevived.aap.protocol.proto;
+option java_outer_classname = "Common";
 
 enum MessageStatus {
   STATUS_SUCCESS = 0;

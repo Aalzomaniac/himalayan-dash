@@ -130,10 +130,11 @@ object DashCommands {
         val pkt = out.toByteArray()
         patchByte(pkt, 0x06, 0x05, if (projectionActive) 0x55 else 0xAA)
         patchByte(pkt, 0x05, 0x02, 0xFF) // hide dash maneuver ring while AA draws full map
-        patchByte(pkt, 0x05, 0x09, 0x00)
+        patchWord(pkt, 0x05, 0x09, 0x0000)
+        patchWord(pkt, 0x05, 0x05, 0x0000)
         if (clockHHMM.length == 4) {
             val etaMarker = byteArrayOf(0x05, 0x08, 0x00, 0x04)
-            val etaIdx = indexOf(pkt, etaMarker)
+            val etaIdx = lastIndexOf(pkt, etaMarker)
             if (etaIdx >= 0 && etaIdx + 7 < pkt.size) {
                 for (i in 0 until 4) {
                     pkt[etaIdx + 4 + i] = clockHHMM[i].code.toByte()
@@ -147,10 +148,29 @@ object DashCommands {
 
     private fun patchByte(pkt: ByteArray, type: Int, sub: Int, value: Int) {
         val marker = byteArrayOf(type.toByte(), sub.toByte(), 0x00, 0x01)
-        val idx = indexOf(pkt, marker)
+        val idx = lastIndexOf(pkt, marker)
         if (idx >= 0 && idx + 4 < pkt.size) {
             pkt[idx + 4] = (value and 0xFF).toByte()
         }
+    }
+
+    private fun patchWord(pkt: ByteArray, type: Int, sub: Int, value: Int) {
+        val marker = byteArrayOf(type.toByte(), sub.toByte(), 0x00, 0x02)
+        val idx = lastIndexOf(pkt, marker)
+        if (idx >= 0 && idx + 5 < pkt.size) {
+            pkt[idx + 4] = ((value ushr 8) and 0xFF).toByte()
+            pkt[idx + 5] = (value and 0xFF).toByte()
+        }
+    }
+
+    private fun lastIndexOf(haystack: ByteArray, needle: ByteArray): Int {
+        outer@ for (i in (haystack.size - needle.size) downTo 0) {
+            for (j in needle.indices) {
+                if (haystack[i + j] != needle[j]) continue@outer
+            }
+            return i
+        }
+        return -1
     }
 
     private fun indexOf(haystack: ByteArray, needle: ByteArray): Int {
