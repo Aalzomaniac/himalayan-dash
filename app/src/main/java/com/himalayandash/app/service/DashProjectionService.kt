@@ -14,6 +14,7 @@ import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.himalayandash.app.R
 import com.himalayandash.app.aa.AapClient
+import com.himalayandash.app.aa.JoystickInputMapper
 import com.himalayandash.app.dash.DashSession
 import com.himalayandash.app.dash.DashWifiConnector
 import com.himalayandash.app.ui.MainActivity
@@ -53,10 +54,12 @@ class DashProjectionService : Service() {
     companion object {
         const val ACTION_START = "com.himalayandash.app.START"
         const val ACTION_STOP = "com.himalayandash.app.STOP"
+        const val ACTION_UPDATE_OPTIONS = "com.himalayandash.app.UPDATE_OPTIONS"
         const val EXTRA_SSID = "ssid"
         const val EXTRA_PASSWORD = "password"
         const val EXTRA_FPS = "fps"
-        const val EXTRA_ZOOM_CIRCLE = "zoom_circle"
+        const val EXTRA_FIT_MODE = "fit_mode"
+        const val EXTRA_JOYSTICK_MODE = "joystick_mode"
 
         private const val CHANNEL_ID = "himalayan_dash_projection"
         private const val NOTIFICATION_ID = 101
@@ -65,15 +68,36 @@ class DashProjectionService : Service() {
         private val _snapshot = MutableStateFlow(PipelineSnapshot())
         val snapshot: StateFlow<PipelineSnapshot> = _snapshot.asStateFlow()
 
-        fun start(context: Context, ssid: String, password: String, fps: Int, zoomToCircle: Boolean) {
+        fun start(
+            context: Context,
+            ssid: String,
+            password: String,
+            fps: Int,
+            fitMode: GlRoundCompositor.FitMode,
+            joystickMode: JoystickInputMapper.Mode,
+        ) {
             val intent = Intent(context, DashProjectionService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_SSID, ssid)
                 putExtra(EXTRA_PASSWORD, password)
                 putExtra(EXTRA_FPS, fps)
-                putExtra(EXTRA_ZOOM_CIRCLE, zoomToCircle)
+                putExtra(EXTRA_FIT_MODE, fitMode.name)
+                putExtra(EXTRA_JOYSTICK_MODE, joystickMode.name)
             }
             context.startForegroundService(intent)
+        }
+
+        fun updateOptions(
+            context: Context,
+            fitMode: GlRoundCompositor.FitMode,
+            joystickMode: JoystickInputMapper.Mode,
+        ) {
+            val intent = Intent(context, DashProjectionService::class.java).apply {
+                action = ACTION_UPDATE_OPTIONS
+                putExtra(EXTRA_FIT_MODE, fitMode.name)
+                putExtra(EXTRA_JOYSTICK_MODE, joystickMode.name)
+            }
+            runCatching { context.startService(intent) }
         }
 
         fun stop(context: Context) {
@@ -110,9 +134,17 @@ class DashProjectionService : Service() {
                 val ssid = intent.getStringExtra(EXTRA_SSID).orEmpty()
                 val password = intent.getStringExtra(EXTRA_PASSWORD).orEmpty()
                 val fps = intent.getIntExtra(EXTRA_FPS, 4).coerceIn(4, 6)
-                val zoomCircle = intent.getBooleanExtra(EXTRA_ZOOM_CIRCLE, true)
+                val fitMode = parseFitMode(intent.getStringExtra(EXTRA_FIT_MODE))
+                val joystickMode = parseJoystickMode(intent.getStringExtra(EXTRA_JOYSTICK_MODE))
                 startForegroundWithNotification("Connecting to Himalayan 450...")
-                startPipeline(ssid, password, fps, zoomCircle)
+                startPipeline(ssid, password, fps, fitMode, joystickMode)
+            }
+            ACTION_UPDATE_OPTIONS -> {
+                val fitMode = parseFitMode(intent.getStringExtra(EXTRA_FIT_MODE))
+                val joystickMode = parseJoystickMode(intent.getStringExtra(EXTRA_JOYSTICK_MODE))
+                compositor?.fitMode = fitMode
+                aapClient?.joystickMode = joystickMode
+                appendLog("Options: fit=${fitMode.label}, joystick=${joystickMode.label}")
             }
         }
         return START_STICKY
@@ -126,12 +158,18 @@ class DashProjectionService : Service() {
         super.onDestroy()
     }
 
-    private fun startPipeline(ssid: String, password: String, fps: Int, zoomToCircle: Boolean) {
+    private fun startPipeline(
+        ssid: String,
+        password: String,
+        fps: Int,
+        fitMode: GlRoundCompositor.FitMode,
+        joystickMode: JoystickInputMapper.Mode,
+    ) {
         stopPipeline()
         acquireWakeLock()
         val effectiveSsid = ssid.trim().ifEmpty { DashWifiConnector.DEFAULT_PREFIX }
         val effectivePassword = password.ifEmpty { DashWifiConnector.DEFAULT_PASSWORD }
-        appendLog("Pipeline: starting (target='$effectiveSsid', ${fps}fps, circleZoom=$zoomToCircle)")
+        appendLog("Pipeline: starting (target='$effectiveSsid', ${fps}fps, fit=${fitMode.label})")
 
         val dash = DashSession(
             context = this,
@@ -165,7 +203,7 @@ class DashProjectionService : Service() {
 
         val gl = GlRoundCompositor(
             targetFps = fps,
-            zoomToCircle = zoomToCircle,
+            fitMode = fitMode,
             onLog = ::appendLog,
         )
         compositor = gl
@@ -176,7 +214,9 @@ class DashProjectionService : Service() {
             scope = serviceScope,
             videoSurface = aaSurface,
             onLog = ::appendLog,
-        )
+        ).apply {
+            this.joystickMode = joystickMode
+        }
         aapClient = aa
         aa.start()
 
@@ -258,6 +298,12 @@ class DashProjectionService : Service() {
             current.copy(logs = (current.logs + entry).takeLast(MAX_LOGS))
         }
     }
+
+    private fun parseFitMode(raw: String?): GlRoundCompositor.FitMode =
+        runCatching { GlRoundCompositor.FitMode.valueOf(raw.orEmpty()) }.getOrDefault(GlRoundCompositor.FitMode.CIRCLE_FIT)
+
+    private fun parseJoystickMode(raw: String?): JoystickInputMapper.Mode =
+        runCatching { JoystickInputMapper.Mode.valueOf(raw.orEmpty()) }.getOrDefault(JoystickInputMapper.Mode.MAP_PAN)
 
     private fun acquireWakeLock() {
         if (wakeLock?.isHeld == true) return

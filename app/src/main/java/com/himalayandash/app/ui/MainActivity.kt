@@ -19,8 +19,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.himalayandash.app.aa.JoystickInputMapper
 import com.himalayandash.app.dash.DashWifiConnector
 import com.himalayandash.app.service.DashProjectionService
+import com.himalayandash.app.video.GlRoundCompositor
 
 class MainActivity : ComponentActivity() {
 
@@ -52,12 +54,20 @@ class MainActivity : ComponentActivity() {
                 ?.ifEmpty { DashWifiConnector.DEFAULT_PASSWORD }
                 ?: DashWifiConnector.DEFAULT_PASSWORD
 
+            val savedFit = runCatching {
+                GlRoundCompositor.FitMode.valueOf(prefs.getString("fit_mode", GlRoundCompositor.FitMode.CIRCLE_FIT.name).orEmpty())
+            }.getOrDefault(GlRoundCompositor.FitMode.CIRCLE_FIT)
+            val savedJoystick = runCatching {
+                JoystickInputMapper.Mode.valueOf(prefs.getString("joystick_mode", JoystickInputMapper.Mode.MAP_PAN.name).orEmpty())
+            }.getOrDefault(JoystickInputMapper.Mode.MAP_PAN)
+
             DashHomeScreen(
                 snapshot = snapshot,
                 initialSsid = savedSsid,
                 initialPassword = savedPassword,
                 initialFps = prefs.getInt("fps", 4),
-                initialZoomCircle = prefs.getBoolean("zoom_circle", true),
+                initialFitMode = savedFit,
+                initialJoystickMode = savedJoystick,
                 onScanDash = {
                     val missing = missingPermissions()
                     if (missing.isNotEmpty()) {
@@ -67,21 +77,31 @@ class MainActivity : ComponentActivity() {
                         DashWifiConnector(this) {}.findStrongestDashSsid()
                     }
                 },
-                onStart = { ssid, password, fps, zoomCircle ->
+                onOptionsChanged = { fitMode, joystickMode ->
+                    prefs.edit()
+                        .putString("fit_mode", fitMode.name)
+                        .putString("joystick_mode", joystickMode.name)
+                        .apply()
+                    if (snapshot.running) {
+                        DashProjectionService.updateOptions(this, fitMode, joystickMode)
+                    }
+                },
+                onStart = { ssid, password, fps, fitMode, joystickMode ->
                     val cleanSsid = ssid.trim().ifEmpty { DashWifiConnector.DEFAULT_PREFIX }
                     val cleanPassword = password.ifEmpty { DashWifiConnector.DEFAULT_PASSWORD }
                     prefs.edit()
                         .putString("ssid", cleanSsid)
                         .putString("password", cleanPassword)
                         .putInt("fps", fps)
-                        .putBoolean("zoom_circle", zoomCircle)
+                        .putString("fit_mode", fitMode.name)
+                        .putString("joystick_mode", joystickMode.name)
                         .apply()
 
                     val missing = missingPermissions()
                     if (missing.isNotEmpty()) {
                         permissionLauncher.launch(missing.toTypedArray())
                     }
-                    DashProjectionService.start(this, cleanSsid, cleanPassword, fps, zoomCircle)
+                    DashProjectionService.start(this, cleanSsid, cleanPassword, fps, fitMode, joystickMode)
                 },
                 onStop = {
                     DashProjectionService.stop(this)

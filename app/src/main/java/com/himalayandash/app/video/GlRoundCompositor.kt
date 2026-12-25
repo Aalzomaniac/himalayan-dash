@@ -30,9 +30,17 @@ class GlRoundCompositor(
     private val outputWidth: Int = H264DashEncoder.DASH_WIDTH,
     private val outputHeight: Int = H264DashEncoder.DASH_HEIGHT,
     @Volatile var targetFps: Int = 4,
-    @Volatile var zoomToCircle: Boolean = true,
+    @Volatile var fitMode: FitMode = FitMode.CIRCLE_FIT,
     private val onLog: (String) -> Unit,
 ) {
+    enum class FitMode(val label: String) {
+        /** Fits the entire 800x480 screen inside the circular bezel (370x222 centered above telemetry bar). */
+        CIRCLE_FIT("Circle Fit"),
+        /** Fits 800x480 inside the 528x300 area (500x300; top corners slightly clipped by bezel). */
+        FILL_DOME("Fill Dome"),
+        /** 1.12x zoomed crop filling the upper circular area. */
+        ZOOM("Zoom"),
+    }
     private var glThread: HandlerThread? = null
     private var glHandler: Handler? = null
 
@@ -144,6 +152,15 @@ class GlRoundCompositor(
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
 
         if (hasFrame) {
+            val (vpX, vpY, vpW, vpH, zoom) = when (fitMode) {
+                // Dash glass is 526x300 above the gold telemetry bar; 528x304 adds 4 bottom rows (GL y=4).
+                // 370x222 at x=79, GL y=4 places all four corners of 800x480 cleanly inside the round bezel.
+                FitMode.CIRCLE_FIT -> ViewportSpec(79, 4, 370, 222, 1.0f)
+                FitMode.FILL_DOME -> ViewportSpec(14, 4, 500, 300, 1.0f)
+                FitMode.ZOOM -> ViewportSpec(0, 0, outputWidth, outputHeight, 1.12f)
+            }
+            GLES20.glViewport(vpX, vpY, vpW, vpH)
+
             GLES20.glUseProgram(program)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
@@ -157,8 +174,6 @@ class GlRoundCompositor(
             GLES20.glVertexAttribPointer(aTex, 2, GLES20.GL_FLOAT, false, 16, quadBuffer)
 
             GLES20.glUniformMatrix4fv(uTexMatrix, 1, false, texMatrix, 0)
-            // Round Himalayan 450 TFT crops corners slightly; 1.12x zoom fills the circle cleanly
-            val zoom = if (zoomToCircle) 1.12f else 1.0f
             GLES20.glUniform1f(uZoom, zoom)
 
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
@@ -298,4 +313,6 @@ class GlRoundCompositor(
         eglContext = EGL14.EGL_NO_CONTEXT
         eglDisplay = EGL14.EGL_NO_DISPLAY
     }
+
+    private data class ViewportSpec(val x: Int, val y: Int, val w: Int, val h: Int, val zoom: Float)
 }

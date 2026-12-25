@@ -87,13 +87,24 @@ class AapClient(
         _state.value = State.IDLE
     }
 
+    @Volatile var joystickMode: JoystickInputMapper.Mode = JoystickInputMapper.Mode.MAP_PAN
+
     fun sendButton(event: DashButtonEvent) {
         if (_state.value != State.ACTIVE) return
-        val keycode = JoystickInputMapper.toAndroidAutoKey(event) ?: return
+        val action = JoystickInputMapper.map(event, joystickMode) ?: return
         scope.launch(Dispatchers.IO) {
-            sendProto(CHAN_INP, Input.MsgType.EVENT_VALUE, JoystickInputMapper.buildKeyReport(keycode, true))
-            delay(40)
-            sendProto(CHAN_INP, Input.MsgType.EVENT_VALUE, JoystickInputMapper.buildKeyReport(keycode, false))
+            when (action) {
+                is JoystickInputMapper.AaAction.Scroll -> {
+                    sendProto(CHAN_INP, Input.MsgType.EVENT_VALUE, JoystickInputMapper.buildRotaryReport(action.delta))
+                    onLog("AA Input: scroll ${action.delta}")
+                }
+                is JoystickInputMapper.AaAction.Key -> {
+                    sendProto(CHAN_INP, Input.MsgType.EVENT_VALUE, JoystickInputMapper.buildKeyReport(action.keycode, true))
+                    delay(40)
+                    sendProto(CHAN_INP, Input.MsgType.EVENT_VALUE, JoystickInputMapper.buildKeyReport(action.keycode, false))
+                    onLog("AA Input: key ${action.keycode}")
+                }
+            }
         }
     }
 
@@ -426,7 +437,7 @@ class AapClient(
                             .setFrameRate(Control.Service.MediaSinkService.VideoConfiguration.VideoFrameRateType._30)
                             .setMarginWidth(0)
                             .setMarginHeight(0)
-                            .setDensity(160)
+                            .setDensity(180)
                             .setVideoCodecType(Media.MediaCodecType.MEDIA_CODEC_VIDEO_H264_BP)
                     )
             )

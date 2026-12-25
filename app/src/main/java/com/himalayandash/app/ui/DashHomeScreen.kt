@@ -31,7 +31,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
@@ -51,9 +50,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.himalayandash.app.aa.AapClient
+import com.himalayandash.app.aa.JoystickInputMapper
 import com.himalayandash.app.dash.DashSession
 import com.himalayandash.app.dash.DashWifiConnector
 import com.himalayandash.app.service.DashProjectionService
+import com.himalayandash.app.video.GlRoundCompositor
 
 private val HanleAmber = Color(0xFFE8A317)
 private val SlateBg = Color(0xFF121210)
@@ -66,9 +67,11 @@ fun DashHomeScreen(
     initialSsid: String,
     initialPassword: String,
     initialFps: Int,
-    initialZoomCircle: Boolean,
+    initialFitMode: GlRoundCompositor.FitMode,
+    initialJoystickMode: JoystickInputMapper.Mode,
     onScanDash: () -> String?,
-    onStart: (ssid: String, password: String, fps: Int, zoomToCircle: Boolean) -> Unit,
+    onOptionsChanged: (GlRoundCompositor.FitMode, JoystickInputMapper.Mode) -> Unit,
+    onStart: (ssid: String, password: String, fps: Int, fitMode: GlRoundCompositor.FitMode, joystickMode: JoystickInputMapper.Mode) -> Unit,
     onStop: () -> Unit,
     onOpenAndroidAutoSettings: () -> Unit,
     onOpenWifiSettings: () -> Unit,
@@ -76,7 +79,8 @@ fun DashHomeScreen(
     var ssid by remember { mutableStateOf(initialSsid) }
     var password by remember { mutableStateOf(initialPassword) }
     var fps by remember { mutableIntStateOf(initialFps) }
-    var zoomToCircle by remember { mutableStateOf(initialZoomCircle) }
+    var fitMode by remember { mutableStateOf(initialFitMode) }
+    var joystickMode by remember { mutableStateOf(initialJoystickMode) }
     val logListState = rememberLazyListState()
 
     LaunchedEffect(snapshot.logs.size) {
@@ -193,18 +197,55 @@ fun DashHomeScreen(
                             }
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text("Round glass zoom", color = Color.LightGray, fontSize = 14.sp)
-                                Text("Crops corners to fill the circular TFT", color = Color.Gray, fontSize = 11.sp)
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Dash Screen Fit (live)", color = Color.LightGray, fontSize = 13.sp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                GlRoundCompositor.FitMode.entries.forEach { mode ->
+                                    FilterChip(
+                                        selected = fitMode == mode,
+                                        onClick = {
+                                            fitMode = mode
+                                            onOptionsChanged(fitMode, joystickMode)
+                                        },
+                                        label = {
+                                            Text(mode.label, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp)
+                                        },
+                                    )
+                                }
                             }
-                            Switch(
-                                checked = zoomToCircle,
-                                onCheckedChange = { if (!snapshot.running) zoomToCircle = it },
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Joystick Mode (live)", color = Color.LightGray, fontSize = 13.sp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                JoystickInputMapper.Mode.entries.forEach { mode ->
+                                    FilterChip(
+                                        selected = joystickMode == mode,
+                                        onClick = {
+                                            joystickMode = mode
+                                            onOptionsChanged(fitMode, joystickMode)
+                                        },
+                                        label = {
+                                            Text(
+                                                if (mode == JoystickInputMapper.Mode.MAP_PAN) "4-Way Pan" else "Media Keys",
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                fontSize = 12.sp,
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Map: L/R scroll focus, Down clicks. Press Center once for 4-way map pan / arrows.",
+                                color = Color.Gray,
+                                fontSize = 11.sp,
                             )
                         }
                     }
@@ -230,7 +271,7 @@ fun DashHomeScreen(
 
                 Button(
                     onClick = {
-                        if (snapshot.running) onStop() else onStart(ssid, password, fps, zoomToCircle)
+                        if (snapshot.running) onStop() else onStart(ssid, password, fps, fitMode, joystickMode)
                     },
                     modifier = Modifier
                         .fillMaxWidth()
