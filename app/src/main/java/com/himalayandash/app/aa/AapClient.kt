@@ -73,6 +73,12 @@ class AapClient(
                 sendProto(CHAN_SEN, Sensors.SensorsMsgType.SENSOR_EVENT_VALUE, batch)
             }
         },
+        onSpeed = { data ->
+            if (_state.value == State.ACTIVE) {
+                val batch = Sensors.SensorBatch.newBuilder().addSpeedData(data).build()
+                sendProto(CHAN_SEN, Sensors.SensorsMsgType.SENSOR_EVENT_VALUE, batch)
+            }
+        },
         onLog = onLog,
     )
 
@@ -297,6 +303,7 @@ class AapClient(
                     Sensors.SensorType.DRIVING_STATUS -> sendDrivingUnrestricted()
                     Sensors.SensorType.LOCATION -> locationBridge.enableLocationStream(true)
                     Sensors.SensorType.COMPASS -> locationBridge.enableCompassStream(true)
+                    Sensors.SensorType.CAR_SPEED -> locationBridge.enableSpeedStream(true)
                     else -> Unit
                 }
             }
@@ -443,6 +450,7 @@ class AapClient(
         if (locationBridge.hasLocationPermission()) {
             sensorBuilder.addSensors(Control.Service.SensorSourceService.Sensor.newBuilder().setType(Sensors.SensorType.LOCATION))
             sensorBuilder.addSensors(Control.Service.SensorSourceService.Sensor.newBuilder().setType(Sensors.SensorType.COMPASS))
+            sensorBuilder.addSensors(Control.Service.SensorSourceService.Sensor.newBuilder().setType(Sensors.SensorType.CAR_SPEED))
         }
         val sensorSvc = Control.Service.newBuilder()
             .setId(CHAN_SEN)

@@ -22,6 +22,7 @@ class LocationSensorBridge(
     private val context: Context,
     private val onLocation: (Sensors.SensorBatch.LocationData) -> Unit,
     private val onCompass: (Sensors.SensorBatch.CompassData) -> Unit,
+    private val onSpeed: (Sensors.SensorBatch.SpeedData) -> Unit = {},
     private val onLog: (String) -> Unit,
 ) {
     private val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
@@ -29,6 +30,7 @@ class LocationSensorBridge(
     @Volatile private var running = false
     @Volatile private var sendLocation = false
     @Volatile private var sendCompass = false
+    @Volatile private var sendSpeed = false
     @Volatile private var lastValidLocation: Location? = null
     @Volatile private var lastBearingDeg: Float? = null
 
@@ -60,6 +62,14 @@ class LocationSensorBridge(
         if (enabled) {
             startIfNeeded()
             lastBearingDeg?.let { emitCompass(it) }
+        }
+    }
+
+    fun enableSpeedStream(enabled: Boolean) {
+        sendSpeed = enabled
+        if (enabled) {
+            startIfNeeded()
+            lastValidLocation?.let { emitSpeed(it) }
         }
     }
 
@@ -105,6 +115,7 @@ class LocationSensorBridge(
     fun stop() {
         sendLocation = false
         sendCompass = false
+        sendSpeed = false
         if (!running) return
         running = false
         runCatching { locationManager?.removeUpdates(listener) }
@@ -134,6 +145,9 @@ class LocationSensorBridge(
         if (sendCompass && computedBearing != null) {
             emitCompass(computedBearing)
         }
+        if (sendSpeed) {
+            emitSpeed(location)
+        }
     }
 
     private fun emitLocation(loc: Location) {
@@ -162,6 +176,14 @@ class LocationSensorBridge(
             .setRollE6(0)
             .build()
         onCompass(compass)
+    }
+
+    private fun emitSpeed(loc: Location) {
+        val speedMs = if (loc.hasSpeed()) loc.speed.coerceAtLeast(0f) else 0f
+        val speed = Sensors.SensorBatch.SpeedData.newBuilder()
+            .setSpeedE6((speedMs * 1_000_000f).roundToInt())
+            .build()
+        onSpeed(speed)
     }
 
     private fun normalizeDegrees(deg: Float): Float {
