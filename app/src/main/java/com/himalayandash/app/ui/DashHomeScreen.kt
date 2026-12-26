@@ -76,6 +76,7 @@ private val ActiveGreen = Color(0xFF3DDC84)
 
 private enum class DashTab(val label: String, val iconRes: Int) {
     HOME("Home", R.drawable.ic_tab_home),
+    MAP("Map", R.drawable.ic_tab_map),
     LOGS("Logs", R.drawable.ic_tab_logs),
     INFO("Info", R.drawable.ic_tab_info),
 }
@@ -231,6 +232,7 @@ fun DashHomeScreen(
                         onOpenWifiSettings = onOpenWifiSettings,
                         onRequestBatteryUnrestricted = onRequestBatteryUnrestricted,
                     )
+                    DashTab.MAP -> MapTabContent()
                     DashTab.LOGS -> LogsTabContent(
                         logs = snapshot.logs,
                         onClear = onClearLogs,
