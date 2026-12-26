@@ -1,5 +1,6 @@
 package com.himalayandash.app.service
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.net.wifi.WifiManager
@@ -14,6 +16,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.himalayandash.app.R
 import com.himalayandash.app.aa.AapClient
 import com.himalayandash.app.aa.JoystickInputMapper
@@ -30,6 +33,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -299,6 +304,10 @@ class DashProjectionService : Service() {
                     if (dState == DashSession.State.STREAMING) {
                         enc.requestKeyFrame()
                         updateNotification("Projecting ${source.label} to Himalayan 450")
+                        while (isActive) {
+                            delay(5_000)
+                            enc.requestKeyFrame()
+                        }
                     }
                 }
             }
@@ -361,6 +370,7 @@ class DashProjectionService : Service() {
         if (wakeLock?.isHeld != true) {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "HimalayanDash::Projection").apply {
+                setReferenceCounted(false)
                 acquire(6 * 60 * 60 * 1000L)
             }
         }
@@ -387,7 +397,16 @@ class DashProjectionService : Service() {
     private fun startForegroundWithNotification(text: String) {
         val notification = buildNotification(text)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            val hasFineLocation = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.ACCESS_FINE_LOCATION,
+            ) == PackageManager.PERMISSION_GRANTED
+            val fgTypes = if (hasFineLocation && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            }
+            startForeground(NOTIFICATION_ID, notification, fgTypes)
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }

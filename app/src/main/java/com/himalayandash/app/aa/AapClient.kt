@@ -59,6 +59,23 @@ class AapClient(
     private val sessionIds = ConcurrentHashMap<Int, Int>()
     private val sendLock = Any()
 
+    private val locationBridge = LocationSensorBridge(
+        context = context,
+        onLocation = { data ->
+            if (_state.value == State.ACTIVE) {
+                val batch = Sensors.SensorBatch.newBuilder().addLocationData(data).build()
+                sendProto(CHAN_SEN, Sensors.SensorsMsgType.SENSOR_EVENT_VALUE, batch)
+            }
+        },
+        onCompass = { data ->
+            if (_state.value == State.ACTIVE) {
+                val batch = Sensors.SensorBatch.newBuilder().addCompassData(data).build()
+                sendProto(CHAN_SEN, Sensors.SensorsMsgType.SENSOR_EVENT_VALUE, batch)
+            }
+        },
+        onLog = onLog,
+    )
+
     @Volatile private var running = false
     @Volatile private var socket: Socket? = null
     @Volatile private var output: OutputStream? = null
@@ -81,6 +98,7 @@ class AapClient(
 
     fun stop() {
         running = false
+        locationBridge.stop()
         loopJob?.cancel()
         loopJob = null
         closeSocket()
@@ -269,13 +287,17 @@ class AapClient(
                     Sensors.SensorsMsgType.SENSOR_STARTRESPONSE_VALUE,
                     Sensors.SensorResponse.newBuilder().setStatus(Common.MessageStatus.STATUS_SUCCESS).build(),
                 )
-                if (req.type == Sensors.SensorType.NIGHT) {
-                    val night = Sensors.SensorBatch.newBuilder()
-                        .addNightMode(Sensors.SensorBatch.NightData.newBuilder().setIsNightMode(false))
-                        .build()
-                    sendProto(CHAN_SEN, Sensors.SensorsMsgType.SENSOR_EVENT_VALUE, night)
-                } else if (req.type == Sensors.SensorType.DRIVING_STATUS) {
-                    sendDrivingUnrestricted()
+                when (req.type) {
+                    Sensors.SensorType.NIGHT -> {
+                        val night = Sensors.SensorBatch.newBuilder()
+                            .addNightMode(Sensors.SensorBatch.NightData.newBuilder().setIsNightMode(false))
+                            .build()
+                        sendProto(CHAN_SEN, Sensors.SensorsMsgType.SENSOR_EVENT_VALUE, night)
+                    }
+                    Sensors.SensorType.DRIVING_STATUS -> sendDrivingUnrestricted()
+                    Sensors.SensorType.LOCATION -> locationBridge.enableLocationStream(true)
+                    Sensors.SensorType.COMPASS -> locationBridge.enableCompassStream(true)
+                    else -> Unit
                 }
             }
         }
@@ -415,13 +437,16 @@ class AapClient(
     }
 
     private fun buildServiceDiscovery(): Control.ServiceDiscoveryResponse {
+        val sensorBuilder = Control.Service.SensorSourceService.newBuilder()
+            .addSensors(Control.Service.SensorSourceService.Sensor.newBuilder().setType(Sensors.SensorType.DRIVING_STATUS))
+            .addSensors(Control.Service.SensorSourceService.Sensor.newBuilder().setType(Sensors.SensorType.NIGHT))
+        if (locationBridge.hasLocationPermission()) {
+            sensorBuilder.addSensors(Control.Service.SensorSourceService.Sensor.newBuilder().setType(Sensors.SensorType.LOCATION))
+            sensorBuilder.addSensors(Control.Service.SensorSourceService.Sensor.newBuilder().setType(Sensors.SensorType.COMPASS))
+        }
         val sensorSvc = Control.Service.newBuilder()
             .setId(CHAN_SEN)
-            .setSensorSourceService(
-                Control.Service.SensorSourceService.newBuilder()
-                    .addSensors(Control.Service.SensorSourceService.Sensor.newBuilder().setType(Sensors.SensorType.DRIVING_STATUS))
-                    .addSensors(Control.Service.SensorSourceService.Sensor.newBuilder().setType(Sensors.SensorType.NIGHT))
-            )
+            .setSensorSourceService(sensorBuilder)
             .build()
 
         val videoSvc = Control.Service.newBuilder()
