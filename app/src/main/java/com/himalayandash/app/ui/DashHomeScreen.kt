@@ -82,6 +82,13 @@ private enum class DashTab(val label: String, val iconRes: Int) {
 
 private const val GITHUB_URL = "https://github.com/Aalzomaniac/himalayan-dash"
 
+data class RideReadiness(
+    val fineLocationGranted: Boolean = false,
+    val backgroundLocationGranted: Boolean = false,
+    val gpsEnabled: Boolean = false,
+    val batteryUnrestricted: Boolean = false,
+)
+
 @Composable
 fun DashHomeScreen(
     snapshot: DashProjectionService.PipelineSnapshot,
@@ -94,6 +101,7 @@ fun DashHomeScreen(
     selectedMediaUri: String?,
     selectedMediaLabel: String?,
     batteryUnrestricted: Boolean,
+    rideReadiness: RideReadiness,
     onPickImage: () -> Unit,
     onPickVideo: () -> Unit,
     onScanDash: () -> String?,
@@ -112,6 +120,10 @@ fun DashHomeScreen(
     onOpenAndroidAutoSettings: () -> Unit,
     onOpenWifiSettings: () -> Unit,
     onRequestBatteryUnrestricted: () -> Unit,
+    onRequestFineLocation: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+    onOpenLocationSettings: () -> Unit,
+    onOpenMapsSettings: () -> Unit,
     onOpenUrl: (String) -> Unit,
 ) {
     var selectedTab by remember { mutableStateOf(DashTab.HOME) }
@@ -224,8 +236,13 @@ fun DashHomeScreen(
                         onClear = onClearLogs,
                     )
                     DashTab.INFO -> InfoTabContent(
-                        batteryUnrestricted = batteryUnrestricted,
+                        rideReadiness = rideReadiness,
                         onRequestBatteryUnrestricted = onRequestBatteryUnrestricted,
+                        onRequestFineLocation = onRequestFineLocation,
+                        onOpenAppSettings = onOpenAppSettings,
+                        onOpenLocationSettings = onOpenLocationSettings,
+                        onOpenMapsSettings = onOpenMapsSettings,
+                        onOpenAndroidAutoSettings = onOpenAndroidAutoSettings,
                         onOpenUrl = onOpenUrl,
                     )
                 }
@@ -601,8 +618,13 @@ private fun LogsTabContent(
 
 @Composable
 private fun InfoTabContent(
-    batteryUnrestricted: Boolean,
+    rideReadiness: RideReadiness,
     onRequestBatteryUnrestricted: () -> Unit,
+    onRequestFineLocation: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+    onOpenLocationSettings: () -> Unit,
+    onOpenMapsSettings: () -> Unit,
+    onOpenAndroidAutoSettings: () -> Unit,
     onOpenUrl: (String) -> Unit,
 ) {
     Column(
@@ -643,15 +665,92 @@ private fun InfoTabContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    "Ride Readiness Check (Lock Screen & 3D Map)",
+                    color = HanleAmber,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                CheckRow(
+                    label = "Precise Location",
+                    ok = rideReadiness.fineLocationGranted,
+                    okText = "Granted",
+                    warnText = "Missing",
+                    actionLabel = "Allow",
+                    onAction = onRequestFineLocation,
+                )
+                HorizontalDivider(color = Color(0xFF2B2A26))
+                CheckRow(
+                    label = "Background Location",
+                    ok = rideReadiness.backgroundLocationGranted,
+                    okText = "All the time",
+                    warnText = "While in use",
+                    actionLabel = "Fix",
+                    onAction = onOpenAppSettings,
+                )
+                HorizontalDivider(color = Color(0xFF2B2A26))
+                CheckRow(
+                    label = "Phone GPS",
+                    ok = rideReadiness.gpsEnabled,
+                    okText = "ON",
+                    warnText = "OFF",
+                    actionLabel = "Open",
+                    onAction = onOpenLocationSettings,
+                )
+                HorizontalDivider(color = Color(0xFF2B2A26))
+                CheckRow(
+                    label = "Battery Optimization",
+                    ok = rideReadiness.batteryUnrestricted,
+                    okText = "Unrestricted",
+                    warnText = "Optimized",
+                    actionLabel = "Allow",
+                    onAction = onRequestBatteryUnrestricted,
+                )
+            }
+        }
+
+        Card(
+            colors = CardDefaults.cardColors(containerColor = CardBg),
+            shape = RoundedCornerShape(16.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("GitHub Repository", color = Color.LightGray, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                Text(GITHUB_URL, color = HanleAmber, fontSize = 13.sp)
-                OutlinedButton(
-                    onClick = { onOpenUrl(GITHUB_URL) },
+                Text(
+                    "Google Maps 3D Drive Mode Checklist",
+                    color = Color.LightGray,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = "• In Google Maps → Settings → Navigation settings, turn OFF \"Keep map north up\".\n" +
+                        "• Set Google Maps Location to \"Allow all the time\" + \"Precise location\".\n" +
+                        "• Set Google Maps & Android Auto Battery to \"Unrestricted\".\n" +
+                        "• Tap \"Start\" on a route and start riding to switch from top-down view to 3D heading-up drive mode.",
+                    color = Color.Gray,
+                    fontSize = 12.sp,
+                )
+                Row(
                     modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("Open on GitHub")
+                    OutlinedButton(
+                        onClick = onOpenMapsSettings,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Maps Info", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenAndroidAutoSettings,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("AA Settings", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }
@@ -664,26 +763,47 @@ private fun InfoTabContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("Lock Screen & Pocket Riding", color = Color.LightGray, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                Text(
-                    text = if (batteryUnrestricted) {
-                        "Battery optimization is Unrestricted. With CPU + low-latency Wi-Fi locks active, projection continues running when your phone screen is locked."
-                    } else {
-                        "Battery optimization is currently active. Disable battery optimization below so Android does not pause Wi-Fi or projection when you lock your screen."
-                    },
-                    color = Color.Gray,
-                    fontSize = 12.sp,
-                )
-                if (!batteryUnrestricted) {
-                    OutlinedButton(
-                        onClick = onRequestBatteryUnrestricted,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Disable Battery Optimization")
-                    }
+                Text("GitHub Repository", color = Color.LightGray, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Text(GITHUB_URL, color = HanleAmber, fontSize = 13.sp)
+                OutlinedButton(
+                    onClick = { onOpenUrl(GITHUB_URL) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Open on GitHub")
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CheckRow(
+    label: String,
+    ok: Boolean,
+    okText: String,
+    warnText: String,
+    actionLabel: String,
+    onAction: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Text(
+                text = if (ok) okText else warnText,
+                color = if (ok) ActiveGreen else HanleAmber,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        if (!ok) {
+            OutlinedButton(onClick = onAction) {
+                Text(actionLabel, color = HanleAmber, fontSize = 12.sp)
             }
         }
     }

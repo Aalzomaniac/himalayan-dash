@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -33,10 +34,12 @@ import com.himalayandash.app.video.GlRoundCompositor
 class MainActivity : ComponentActivity() {
 
     private val refreshBatteryState = mutableStateOf(false)
+    private val refreshReadinessState = mutableStateOf(RideReadiness())
 
     override fun onResume() {
         super.onResume()
         refreshBatteryState.value = isBatteryUnrestricted()
+        refreshReadinessState.value = readRideReadiness()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -47,14 +50,18 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val prefs = getSharedPreferences("himalayan_dash_prefs", Context.MODE_PRIVATE)
         refreshBatteryState.value = isBatteryUnrestricted()
+        refreshReadinessState.value = readRideReadiness()
 
         setContent {
             val snapshot by DashProjectionService.snapshot.collectAsStateWithLifecycle()
             val batteryUnrestricted by refreshBatteryState
+            val rideReadiness by refreshReadinessState
 
             val permissionLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.RequestMultiplePermissions()
-            ) { _ -> }
+            ) { _ ->
+                refreshReadinessState.value = readRideReadiness()
+            }
 
             LaunchedEffect(Unit) {
                 val missing = missingPermissions()
@@ -128,6 +135,7 @@ class MainActivity : ComponentActivity() {
                 selectedMediaUri = selectedMediaUri,
                 selectedMediaLabel = selectedMediaLabel,
                 batteryUnrestricted = batteryUnrestricted,
+                rideReadiness = rideReadiness,
                 onPickImage = { imagePicker.launch(arrayOf("image/*")) },
                 onPickVideo = { videoPicker.launch(arrayOf("video/*")) },
                 onScanDash = {
@@ -193,6 +201,18 @@ class MainActivity : ComponentActivity() {
                 onRequestBatteryUnrestricted = {
                     requestBatteryUnrestricted()
                 },
+                onRequestFineLocation = {
+                    permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION))
+                },
+                onOpenAppSettings = {
+                    openAppDetails(packageName)
+                },
+                onOpenLocationSettings = {
+                    runCatching { startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) }
+                },
+                onOpenMapsSettings = {
+                    openAppDetails("com.google.android.apps.maps")
+                },
                 onOpenUrl = { url ->
                     runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
                 },
@@ -214,6 +234,37 @@ class MainActivity : ComponentActivity() {
     private fun isBatteryUnrestricted(): Boolean {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         return pm.isIgnoringBatteryOptimizations(packageName)
+    }
+
+    private fun readRideReadiness(): RideReadiness {
+        val fineGranted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_FINE_LOCATION,
+        ) == PackageManager.PERMISSION_GRANTED
+        val bgGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.ACCESS_BACKGROUND_LOCATION,
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            fineGranted
+        }
+        val lm = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        val gpsEnabled = runCatching { lm?.isProviderEnabled(LocationManager.GPS_PROVIDER) == true }.getOrDefault(false)
+        return RideReadiness(
+            fineLocationGranted = fineGranted,
+            backgroundLocationGranted = bgGranted,
+            gpsEnabled = gpsEnabled,
+            batteryUnrestricted = isBatteryUnrestricted(),
+        )
+    }
+
+    private fun openAppDetails(targetPackage: String) {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:$targetPackage"),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { startActivity(intent) }
     }
 
     @SuppressLint("BatteryLife")
